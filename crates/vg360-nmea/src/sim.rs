@@ -89,6 +89,18 @@ pub fn sentences(tick: u64, utc_ms: i64, wind: bool) -> Vec<String> {
     o
 }
 
+/// The motion sensor's `$PASHR` at tick `tick`: what an inertial sensor may send in place of XDR.
+pub fn pashr(tick: u64, utc_ms: i64) -> String {
+    let v = truth(tick as f64 / 10.0);
+    let (_, _, _, h, mi, s, ms) = civil(utc_ms);
+    // a value that rounds up to 360.00 is 0.00
+    let hdg = if v.heading >= 359.995 { 0.0 } else { v.heading };
+    encode(&format!(
+        "PASHR,{h:02}{mi:02}{s:02}.{ms:03},{hdg:06.2},T,{:+.2},{:+.2},{:+.2},0.020,0.020,0.050,1,1",
+        v.roll, v.pitch, v.heave
+    ))
+}
+
 /// A small deterministic random generator (xorshift64*), for faults and tests.
 pub struct Rng(pub u64);
 

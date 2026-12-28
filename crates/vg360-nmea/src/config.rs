@@ -28,6 +28,9 @@ pub struct LinkSpec {
     /// UDP: also join this multicast group
     #[serde(default)]
     pub multicast: Option<Ipv4Addr>,
+    /// UDP: listen on this network port of the computer only, by its name (`eth1`; Linux)
+    #[serde(default)]
+    pub interface: Option<String>,
     /// UDP: accept datagrams only from these senders (empty: any)
     #[serde(default)]
     pub allow: Vec<IpAddr>,
@@ -48,8 +51,18 @@ impl LinkSpec {
         if self.name.is_empty() || !self.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
             return err("name: letters, digits, '-' and '_' only");
         }
-        if self.source != Transport::Udp && (self.multicast.is_some() || !self.allow.is_empty()) {
-            return err("multicast and allow are for source = \"udp\"");
+        if self.source != Transport::Udp && (self.multicast.is_some() || self.interface.is_some() || !self.allow.is_empty()) {
+            return err("multicast, interface and allow are for source = \"udp\"");
+        }
+        if let Some(i) = &self.interface {
+            if i.parse::<IpAddr>().is_ok() {
+                return err("interface: the network port's name, such as \"eth1\", not its address");
+            }
+            // what Linux allows in a name
+            let bad = |c: char| c == '/' || c == ':' || c.is_whitespace() || c.is_control();
+            if i.is_empty() || i.len() > 15 || i == "." || i == ".." || i.contains(bad) {
+                return err("interface: a network port's name, such as \"eth1\"");
+            }
         }
         match self.source {
             Transport::Udp if self.listen.as_deref().is_none_or(|l| l.parse::<SocketAddr>().is_err()) => {
@@ -67,9 +80,10 @@ impl LinkSpec {
     pub fn describe(&self) -> String {
         match self.source {
             Transport::Udp => format!(
-                "UDP {}{}",
+                "UDP {}{}{}",
                 self.listen.as_deref().unwrap_or(""),
-                self.multicast.map(|m| format!(" group {m}")).unwrap_or_default()
+                self.multicast.map(|m| format!(" group {m}")).unwrap_or_default(),
+                self.interface.as_ref().map(|i| format!(" on {i}")).unwrap_or_default()
             ),
             Transport::Tcp => format!("TCP {}", self.host.as_deref().unwrap_or("")),
             Transport::Serial => format!("serial {} {} baud", self.device.as_deref().unwrap_or(""), self.baud),
@@ -278,6 +292,15 @@ mod tests {
         assert!(link(json!({"name": "bridge", "source": "udp", "listen": "0.0.0.0:10110"})).is_ok());
         assert!(link(json!({"name": "b", "source": "udp", "listen": "[::]:1", "multicast": "239.192.0.1"})).is_ok());
         assert_eq!(link(json!({"name": "gyro", "source": "serial", "device": "/dev/ttyUSB0"})).unwrap().baud, 4800);
+        let on = |i: &str| {
+            link(json!({"name": "ibs", "source": "udp", "listen": "0.0.0.0:60001", "multicast": "239.192.0.1", "interface": i}))
+        };
+        assert_eq!(on("enp2s0").unwrap().describe(), "UDP 0.0.0.0:60001 group 239.192.0.1 on enp2s0");
+        assert!(on("192.168.30.10").unwrap_err().contains("not its address"));
+        for bad in ["", "..", "../x", "eth 1", "eth1:0", "a-name-that-is-too-long"] {
+            assert!(on(bad).is_err(), "{bad}");
+        }
+        assert!(link(json!({"name": "b", "source": "tcp", "host": "h:1", "interface": "eth1"})).is_err());
         assert!(link(json!({"name": "b", "source": "udp"})).is_err());
         assert!(link(json!({"name": "b", "source": "udp", "listen": "10110"})).is_err());
         assert!(link(json!({"name": "b", "source": "udp", "listen": "0.0.0.0:1", "multicast": "10.0.0.1"})).is_err());

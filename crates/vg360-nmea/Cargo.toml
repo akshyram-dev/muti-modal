@@ -10,3 +10,5 @@ publish = false
 vg360-signals = { path = "../vg360-signals" }
 serde.workspace = true
 serde_json.workspace = true
+# listening on one named network port (safe SO_BINDTODEVICE)
+socket2 = { version = "0.6", features = ["all"] }

@@ -1,5 +1,5 @@
 //! NMEA 0183 sentences: framing, checksum, and the values the overlay shows.
-use crate::config::ShipCfg;
+use crate::config::{ShipCfg, YawStyle};
 use crate::time::{days_in_month, unix_ms};
 use serde::{Deserialize, Serialize};
 
@@ -202,6 +202,35 @@ fn position(f: &[&str], i: usize) -> Result<Option<[(Key, f64); 2]>, String> {
     })
 }
 
+/// `$PASHR,hhmmss.ss,heading,T,roll,pitch,heave,roll sd,pitch sd,heading sd,GNSS quality[,INS status]`: the attitude
+/// sentence of many motion sensors (NovAtel, Applanix, Trimble). Ashtech's older `$PASHR,ATT,...` family has the
+/// same name and another order, so only this exact shape is read.
+fn pashr(f: &[&str], cfg: &ShipCfg) -> Result<Vec<(Key, f64)>, String> {
+    let field = |i: usize| f.get(i).copied().unwrap_or("").trim();
+    let mut out = vec![];
+    if !matches!(f.len(), 11 | 12) || !field(1).bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return Ok(out);
+    }
+    if !field(1).is_empty() {
+        hms(field(1))?;
+    }
+    // INS status 0: not aligned, its angles mean nothing yet
+    if field(11) == "0" {
+        return Ok(out);
+    }
+    out.extend(num(f, 4)?.map(|v| (Key::Roll, v)));
+    out.extend(num(f, 5)?.map(|v| (Key::Pitch, v)));
+    out.extend(num(f, 6)?.map(|v| (Key::Heave, v)));
+    // without T the heading is not from true north; without a GNSS fix (quality 0) it drifts, roll and pitch do not
+    if let (Some(v), "T", true) = (num(f, 2)?, field(3), !matches!(field(10), "" | "0")) {
+        out.push((Key::Heading, v));
+        if cfg.yaw == YawStyle::Compass {
+            out.push((Key::Yaw, v));
+        }
+    }
+    Ok(out)
+}
+
 /// Decode one line. `Err` is a damaged or implausible sentence: nothing of it is used.
 pub fn decode(line: &[u8], cfg: &ShipCfg) -> Result<Line, String> {
     let (start, b) = body(line)?;
@@ -211,13 +240,14 @@ pub fn decode(line: &[u8], cfg: &ShipCfg) -> Result<Line, String> {
     }
     let f: Vec<&str> = b.split(',').collect();
     let id = f[0];
-    // proprietary sentences ($P...) and anything that is not talker + three letters
-    if id.starts_with('P') || id.len() != 5 || !id.is_ascii() {
+    // other proprietary sentences ($P...) and anything that is not talker + three letters
+    if (id.starts_with('P') && id != "PASHR") || id.len() != 5 || !id.is_ascii() {
         return Ok(Line::Unused(id.into()));
     }
     let mut out: Vec<(Key, f64)> = vec![];
     let field = |i: usize| f.get(i).copied().unwrap_or("").trim();
     match &id[2..] {
+        "SHR" if id == "PASHR" => out = pashr(&f, cfg)?,
         "ZDA" if !field(1).is_empty() && !field(4).is_empty() => {
             let y = field(4).parse().map_err(|_| "year".to_string())?;
             out.push((Key::Utc, utc(field(1), field(2), field(3), y)?));
@@ -389,6 +419,31 @@ mod tests {
     }
 
     #[test]
+    fn pashr_attitude() {
+        // Trimble's published example, with a heave put in
+        let l = "PASHR,001735.000,319.758,T,-0.397,-0.342,0.25,0.062,0.046,0.231,5,3";
+        let motion = [(Key::Roll, -0.397), (Key::Pitch, -0.342), (Key::Heave, 0.25)];
+        let all = |h| [&motion[..], &[(Key::Heading, h), (Key::Yaw, h)]].concat();
+        assert_eq!(vals(l), all(319.758));
+        // without the INS status, as older NovAtel firmware sends it
+        assert_eq!(vals(l.strip_suffix(",3").unwrap()), all(319.758));
+        // no GNSS fix, or a heading not from true north: motion only
+        assert_eq!(vals(&l.replace(",5,3", ",0,3")), motion);
+        assert_eq!(vals(&l.replace(",T,", ",,")), motion);
+        // no heave fitted
+        assert_eq!(vals(&l.replace(",0.25,", ",,")).len(), 4);
+        // a signed yaw is a swing, which a heading is not; the gyrocompass can be named for the heading
+        let mut c = ShipCfg { yaw: YawStyle::Signed, flip: vec![Key::Roll], ..Default::default() };
+        c.only.insert(Key::Heading, "HEHDT".into());
+        assert_eq!(
+            decode(encode(l).as_bytes(), &c),
+            Ok(Line::Values("PASHR".into(), vec![(Key::Roll, 0.397), motion[1], motion[2]]))
+        );
+        c.only.insert(Key::Roll, "PASHR".into());
+        assert_eq!(decode(encode("IIXDR,A,3.8,D,ROLL").as_bytes(), &c), Ok(Line::Unused("IIXDR".into())));
+    }
+
+    #[test]
     fn invalid_flags_and_empty_fields_give_no_value() {
         for s in [
             "GPRMC,063002.00,V,,,,,,,040127,,,N",
@@ -405,6 +460,11 @@ mod tests {
             "GPGGA,063002.00,,,,,0,0,,,M,,M,,",
             "GPGLL,1856.123,N,07250.456,E,063002.00,V,N",
             "PASHR,1,2,3",
+            "PASHR,,,,,,,,,,0,0",                                           // NovAtel before alignment
+            "PASHR,063002.00,073.20,T,2.40,-1.10,0.60,0.1,0.1,0.2,1,0",     // INS status: not aligned
+            "PASHR,ATT,88536.0000,345.9640,0.0390,-0.9052,0.0024,0.0144,0", // Ashtech: pitch before roll
+            "PASHR,AT2,562358.0,254.2,0.1,0.2,0.1,1.0,1,00,5.778,1.70",
+            "PTNL,1,2,3",
         ] {
             assert!(matches!(dec(s), Ok(Line::Unused(_))), "{s}: {:?}", dec(s));
         }
@@ -429,6 +489,9 @@ mod tests {
             "GPGLL,1856.123,E,07250.456,N,063002.00,A,A",
             "GPGLL,9156.123,N,07250.456,E,063002.00,A,A",
             "IIXDR,A,95.0,D,ROLL",
+            "PASHR,063002.00,073.20,T,95.00,-1.10,0.60,0.1,0.1,0.2,1,1",
+            "PASHR,250000.00,073.20,T,2.40,-1.10,0.60,0.1,0.1,0.2,1,1",
+            "PASHR,063002.00,073.20,T,x,-1.10,0.60,0.1,0.1,0.2,1,1",
             "IIXDR,A,0.05,R,ROLL", // radians
             "WIMDA,29.80,I,10.093,B,27.4,C",
         ] {

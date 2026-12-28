@@ -369,7 +369,7 @@ the readers against a simulated Modbus TCP server, an RTU slave on a pseudo-term
 
 ## Ship data over the video
 
-`crates/vg360-nmea` reads a vessel's sensors as NMEA 0183 over UDP, TCP or serial, read-only. It checks and
+`crates/vg360-nmea` reads a vessel's sensors as NMEA 0183 over UDP, TCP or serial, read-only (IEC 61162-450 multicast from a bridge system too). It checks and
 timestamps every sentence, and gives each camera frame the readings that belong to it: GPS time, position, roll, pitch, yaw,
 heave, wind, heading, speed, pressure and air temperature. The Live page shows them over the video, and evidence
 clips keep them per frame. A reading that is too old shows as **NO DATA**. Which reading a frame shows is proved in
