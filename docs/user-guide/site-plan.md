@@ -44,6 +44,10 @@ detector's minimum height (default 28 px at 416), and no wall, pillar or rack is
 cameras use their measured model (lens included). **Planned cameras** (orange) are for deciding where to
 put the next camera. Calibrate it once it is up.
 
+**Add camera like CAM-1** (one button per calibrated camera) places a planned camera with that camera's
+picture size, lens angle, height and tilt in the south-east corner of the plan, looking at the middle. Drag it
+where a second camera of the same kind would go.
+
 ## Zones and rules
 
 Each safety zone has rules: **No entry** → `restricted-area`, **Keep clear** → `keep-clear`, **Work at
@@ -63,6 +67,11 @@ line with the distance, and a line in the alert log. A person inside a No-entry 
 
 These page alerts are a display. The incidents come from the engine's rules on the applied zones. To try
 the alerts without a camera feed, tick **Simulate two people and a forklift** on the Live tab.
+
+Live detections are hidden on the plan until **Show live detections from the cameras on the plan** is ticked
+on the Live tab (the page remembers the choice). Keep it off while the detector is not yet trained on
+pictures from the site: false people and forklifts would fill the plan. The Live tab still shows the feed
+as live, with "(detections hidden)".
 
 ## Saving and applying
 

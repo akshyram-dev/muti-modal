@@ -137,6 +137,8 @@ td{padding:7px 6px;border-bottom:1px solid var(--line);vertical-align:top}td.n,t
   <div class="grid2">
    <div><h3>On the floor now <span id="lstate" class="pill bad">no camera</span></h3>
     <div id="lnow" class="note">Nobody seen.</div>
+    <label style="color:var(--ink);margin-top:14px"><input type="checkbox" id="liveShow">Show live detections from the cameras on the plan</label>
+    <p class="note" style="margin-top:2px">Off by default: keep it off until the detector is trained on real pictures from this site, or false people and forklifts fill the plan.</p>
     <label style="color:var(--ink);margin-top:14px"><input type="checkbox" id="sim">Simulate two people and a forklift (to try the alerts without a camera feed)</label>
     <label>Forklift alert distance</label><div class="rng"><input type="range" id="alertM" min="0.5" max="3" step="0.1"><output id="alertMo"></output></div>
     <p class="note">The alert is shown on this page when a person's floor point comes closer to a forklift's than this. The engine's own rules (restricted-area, keep-clear) still raise their incidents on the server.</p></div>
@@ -274,6 +276,11 @@ function mkCal(rec) {
     for (const [u, v] of edge) { let p = cam.imageToFloor(u, v); if (!p) continue; const d = Math.hypot(p[0] - C[0], p[1] - C[1]); if (d > 8) p = [C[0] + (p[0] - C[0]) * 8 / d, C[1] + (p[1] - C[1]) * 8 / d]; view.push(p); }
     return { id: rec.camera, calib: rec.calibration, state: rec.state, rec, cam, W, H, C, fw, yaw: Math.atan2(fw[1], fw[0]) / D, tilt: cam.tiltDeg, fov: 2 * Math.atan(W / 2 / rec.intrinsics.f_px) / D, view, floorplan: rec.floorplan };
   } catch (e) { calNote = "a calibration record could not be read: " + e.message; return null; }
+}
+// "Same as CAM-1": a planned camera with a calibrated camera's picture size, lens angle, height and tilt.
+function calModels() {
+  for (const c of CAL) MODELS["cal:" + c.id] = { n: "camera like " + c.id, res: `${c.W}x${c.H}`, fov: Math.round(c.fov * 10) / 10, h: Math.round(c.C[2] * 100) / 100, pitch: Math.round(c.tilt * 10) / 10 };
+  for (const c of O.cams) if (!MODELS[c.m]) MODELS[c.m] = { n: c.mn || c.m, res: c.res || "1920x1080", fov: c.fov };
 }
 function basis(c) { const M = MODELS[c.m], [W, H] = M.res.split("x").map(Number), f = (W / 2) / Math.tan(c.fov / 2 * D), th = c.pitch * D, ps = c.yaw * D;
   const fw = [Math.cos(ps) * Math.cos(th), Math.sin(ps) * Math.cos(th), -Math.sin(th)]; let r = [fw[1], -fw[0], 0]; const n = Math.hypot(r[0], r[1]); r = [r[0] / n, r[1] / n, 0];
@@ -634,7 +641,11 @@ $("pal").addEventListener("click", e => {
   const m = e.target.closest("[data-mode]"), c = e.target.closest("[data-cam]");
   if (m) return setMode(m.dataset.mode);
   if (c) { push(); const M = MODELS[c.dataset.cam], [X0, X1, Y0, Y1] = O.bounds, id = "P" + (Math.max(0, ...O.cams.map(x => +x.id.slice(1) || 0)) + 1);
-    O.cams.push({ id, m: c.dataset.cam, x: mm((X0 + X1) / 2), y: mm(Y0 + 1), h: 2.7, yaw: 90, pitch: 35, fov: M.fov }); sel = { t: "k", id }; mode = "select"; full(); }
+    if (M.h) { // a copy of a calibrated camera: in the south-east corner, looking at the middle of the plan
+      const x = X1 - 0.2, y = Y0 + 0.2, yaw = Math.round(Math.atan2((Y0 + Y1) / 2 - y, (X0 + X1) / 2 - x) / D);
+      O.cams.push({ id, m: c.dataset.cam, mn: M.n, res: M.res, x: mm(x), y: mm(y), h: M.h, yaw, pitch: M.pitch, fov: M.fov }); }
+    else O.cams.push({ id, m: c.dataset.cam, x: mm((X0 + X1) / 2), y: mm(Y0 + 1), h: 2.7, yaw: 90, pitch: 35, fov: M.fov });
+    sel = { t: "k", id }; mode = "select"; full(); }
 });
 $("insp").addEventListener("input", e => {
   const id = e.target.id, v = +e.target.value, o = e.target.nextElementSibling;
@@ -681,7 +692,7 @@ $("pMeasured").onclick = async () => { if (O.shapes.length && !confirm("Start ag
 document.querySelector(".tabs").addEventListener("click", e => { const b = e.target.closest("[data-t]"); if (!b) return; document.querySelectorAll(".tabs button").forEach(x => x.setAttribute("aria-selected", x === b)); ["zon", "mea", "liv", "chk", "exp"].forEach(t => $("p-" + t).hidden = t !== b.dataset.t); });
 $("cpTwin").onclick = async () => { try { await navigator.clipboard.writeText($("twinTxt").value); $("twinMsg").textContent = "Copied."; } catch (e) { $("twinTxt").select(); $("twinMsg").textContent = "Selected: press Ctrl+C."; } };
 $("dlTwin").onclick = () => { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([$("twinTxt").value], { type: "application/json" })); a.download = (O.name || "site").replace(/[^\w-]+/g, "_") + "_plan.json"; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); };
-$("ldTwin").onclick = () => { try { const j = JSON.parse($("twinTxt").value); if (j.vg360_twin !== 1 || !j.plan) throw new Error("not a site plan file (vg360_twin 1 with a plan)"); push(); O = { ...blank(), ...j.plan }; sel = null; full(); $("twinMsg").textContent = "Plan loaded."; } catch (err) { $("twinMsg").textContent = "Couldn't load: " + err.message; } };
+$("ldTwin").onclick = () => { try { const j = JSON.parse($("twinTxt").value); if (j.vg360_twin !== 1 || !j.plan) throw new Error("not a site plan file (vg360_twin 1 with a plan)"); push(); O = { ...blank(), ...j.plan }; calModels(); sel = null; full(); $("twinMsg").textContent = "Plan loaded."; } catch (err) { $("twinMsg").textContent = "Couldn't load: " + err.message; } };
 
 /* ------------------------------------------------ start from the measurements */
 async function fromMeasurements() {
@@ -750,8 +761,10 @@ tsv.addEventListener("dblclick", e => { e.preventDefault(); if (draft) finish();
 /* ------------------------------------------------ live: people and forklifts on the plan */
 const LIVE = {}, sizes = {}, smooth = {}, ALOG = [], inAlert = new Set();
 let lastFrame = 0;
+const LIVE_LS = "vg360-site-plan-live-show";
+let liveShow = localStorage.getItem(LIVE_LS) === "1";
 function liveObjs() { const now = performance.now(), out = [];
-  for (const [cam, L] of Object.entries(LIVE)) { if (now - L.t > 3000) continue; let n = 0; for (const o of L.objs) { const person = o.person; out.push({ ...o, cam, sim: !!L.sim, idx: person ? ++n : 0, col: person ? COLORS[(n - 1) % COLORS.length] : FORK }); } }
+  for (const [cam, L] of Object.entries(LIVE)) { if (now - L.t > 3000) continue; if (!L.sim && !liveShow) continue; let n = 0; for (const o of L.objs) { const person = o.person; out.push({ ...o, cam, sim: !!L.sim, idx: person ? ++n : 0, col: person ? COLORS[(n - 1) % COLORS.length] : FORK }); } }
   return out; }
 function onLatest(latest, fps) {
   if (!latest) return; const c = CAL.find(c => c.id === latest.camera); if (!c) return; const wh = sizes[c.id] || [768, 448], now = performance.now();
@@ -763,6 +776,8 @@ const es = new EventSource("/api/live/events");
 es.addEventListener("hello", ev => { const s = JSON.parse(ev.data); for (const c of s.cameras || []) { sizes[c.id] = [c.w, c.h]; if (c.latest) onLatest(c.latest, c.fps); } });
 es.addEventListener("frame", ev => { const m = JSON.parse(ev.data); onLatest(m.latest, m.fps); });
 let simTimer = null;
+$("liveShow").checked = liveShow;
+$("liveShow").onchange = e => { liveShow = e.target.checked; localStorage.setItem(LIVE_LS, liveShow ? "1" : "0"); inAlert.clear(); drawLive(); };
 $("sim").onchange = e => { clearInterval(simTimer); delete LIVE.SIM; if (e.target.checked) { const t0 = performance.now(); simTimer = setInterval(() => simStep((performance.now() - t0) / 1000), 150); } drawLive(); };
 function simStep(t) {
   const c = CAL[0], ctr = c ? centroid(c.view) : [(O.bounds[0] + O.bounds[1]) / 2, (O.bounds[2] + O.bounds[3]) / 2];
@@ -801,7 +816,7 @@ function drawLive() {
   $("alog").innerHTML = ALOG.length ? ALOG.map(a => `<tr><td class="mono">${a.t}</td><td>${esc(a.what)}</td><td class="n">${f2(a.d)} m</td></tr>`).join("") : `<tr><td colspan="3" class="note">No alerts yet.</td></tr>`;
   const st = $("lstate"), real = Object.entries(LIVE).filter(([k, L]) => k !== "SIM" && performance.now() - L.t < 5000);
   if (LIVE.SIM) { st.className = "pill sim"; st.textContent = "simulated"; }
-  else if (real.length) { st.className = "pill ok"; st.textContent = "● live " + real.map(([k, L]) => `${k} ${f1(L.fps || 0)} fps`).join(", "); }
+  else if (real.length) { st.className = "pill ok"; st.textContent = "● live " + real.map(([k, L]) => `${k} ${f1(L.fps || 0)} fps`).join(", ") + (liveShow ? "" : " (detections hidden)"); }
   else { st.className = "pill bad"; st.textContent = "no camera feed"; }
   if (TC) { const tg = tsv.querySelector("#tcur"); paintTrace(); if (tg) tsv.appendChild(tg); }
 }
@@ -827,6 +842,7 @@ $("alertM").onchange = save;
   const best = [srv, loc].filter(x => x && Array.isArray(x.shapes)).sort((a, b) => (b.saved_at || 0) - (a.saved_at || 0))[0];
   if (best) { O = { ...blank(), ...best }; if (best === srv) savedNote = "loaded the plan saved on the server"; } else await fromMeasurements();
   if (!O.bounds) fitBounds();
+  calModels();
   $("snap").value = String(O.snap); $("alertM").value = O.alertM; $("alertMo").textContent = f1(O.alertM) + " m";
   full(); pickTrace(CAL[0] && CAL[0].id);
 })();
