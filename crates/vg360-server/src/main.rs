@@ -40,6 +40,8 @@ mod hse;
 mod incidents;
 mod live;
 #[cfg(feature = "cameras")]
+mod osd;
+#[cfg(feature = "cameras")]
 mod site;
 mod snapshot;
 mod tune;
@@ -118,6 +120,9 @@ pub(crate) struct App {
     pub signals_seen: Mutex<Option<Vec<String>>>,
     /// ship data from NMEA 0183 links (set at start-up when site.toml has `[[nmea]]`)
     pub ship: std::sync::OnceLock<Arc<vg360_nmea::Hub>>,
+    /// header names and camera status over the video (cameras with `[camera.overlay]`)
+    #[cfg(feature = "cameras")]
+    pub osd: std::sync::OnceLock<Arc<osd::Osd>>,
 }
 
 impl App {
@@ -176,6 +181,8 @@ impl App {
             signal_names: signals.1,
             signals_seen: Mutex::new(None),
             ship: std::sync::OnceLock::new(),
+            #[cfg(feature = "cameras")]
+            osd: std::sync::OnceLock::new(),
         })
     }
 }
@@ -450,6 +457,10 @@ pub(crate) fn process(app: &App, rgb: &Rgb, camera: &str, t: f64, source: FrameS
     let (mut v, frame) = analyse_guarded(app, rgb, camera, t)?;
     if let Some(s) = &ship {
         v["ship"] = json!(s);
+    }
+    #[cfg(feature = "cameras")]
+    if let Some(o) = app.osd.get().filter(|_| source == FrameSource::Stream).and_then(|o| o.view(camera, taken)) {
+        v["osd"] = json!(o);
     }
     // B2: a keep-clear zone raised or released by the OBSTRUCT debounce
     for o in v["obstruct"].as_array().into_iter().flatten().filter(|o| !o["edge"].is_null()) {
@@ -1338,10 +1349,19 @@ fn router(app: AppRef) -> Router {
         .route("/live.js", get(|| async { asset("text/javascript", include_str!("../static/live.js")) }))
         .route("/health.js", get(|| async { asset("text/javascript", include_str!("../static/health.js")) }))
         .route("/twin/index.html", get(|| async { asset("text/html; charset=utf-8", include_str!("../static/twin/index.html")) }))
-        .route("/distance/index.html", get(|| async { asset("text/html; charset=utf-8", include_str!("../static/distance/index.html")) }))
-        .route("/distance/camera-model.js", get(|| async { asset("text/javascript", include_str!("../static/distance/camera-model.js")) }))
+        .route(
+            "/distance/index.html",
+            get(|| async { asset("text/html; charset=utf-8", include_str!("../static/distance/index.html")) }),
+        )
+        .route(
+            "/distance/camera-model.js",
+            get(|| async { asset("text/javascript", include_str!("../static/distance/camera-model.js")) }),
+        )
         .route("/plan/index.html", get(|| async { asset("text/html; charset=utf-8", include_str!("../static/plan/index.html")) }))
-        .route("/floor/index.html", get(|| async { asset("text/html; charset=utf-8", include_str!("../static/floor/index.html")) }))
+        .route(
+            "/floor/index.html",
+            get(|| async { asset("text/html; charset=utf-8", include_str!("../static/floor/index.html")) }),
+        )
         .route("/api/live", get(|X(a): X<AppRef>| async move { Json(a.live.snapshot()) }))
         .route("/api/live/events", get(live_events))
         .route("/api/health", get(|X(a): X<AppRef>| async move { Json(json!({"cameras": &*lk(&a.health)})) }))
@@ -1678,6 +1698,9 @@ fn main() {
                     eprintln!("signal {}: {} (timeout {} s, fail-safe: energised when stale)", s.name, s.describe(), s.timeout_s);
                 }
                 let app = App::new(e, ev, info, g, sec, calib, inc, clips, (board, Some(cfg.signal_names())));
+                if let Some(o) = osd::start(&cfg.cameras, &capture_ctx.cams) {
+                    let _ = app.osd.set(o);
+                }
                 if !cfg.nmea.is_empty() {
                     let hub = Arc::new(vg360_nmea::Hub::new(cfg.ship.clone().unwrap_or_default(), &cfg.nmea));
                     vg360_nmea::readers::start(&cfg.nmea, hub.clone());

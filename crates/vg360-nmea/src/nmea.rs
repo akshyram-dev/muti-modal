@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 pub enum Key {
     /// GPS time, Unix milliseconds (UTC)
     Utc,
+    /// degrees, + north and + east
+    Lat,
+    Lon,
     /// degrees
     Roll,
     Pitch,
@@ -34,8 +37,10 @@ pub enum Key {
 }
 
 impl Key {
-    pub const ALL: [Key; 14] = [
+    pub const ALL: [Key; 16] = [
         Key::Utc,
+        Key::Lat,
+        Key::Lon,
         Key::Roll,
         Key::Pitch,
         Key::Yaw,
@@ -55,6 +60,8 @@ impl Key {
     fn range(self) -> (f64, f64) {
         match self {
             Key::Utc => (946_684_800_000.0, 4_102_444_800_000.0), // 2000 to 2100
+            Key::Lat => (-90.0, 90.0),
+            Key::Lon => (-180.0, 180.0),
             Key::Roll => (-90.0, 90.0),
             Key::Pitch => (-60.0, 60.0),
             Key::Yaw => (-360.0, 360.0),
@@ -170,6 +177,31 @@ fn utc(time: &str, d: &str, m: &str, y: i64) -> Result<f64, String> {
     Ok(unix_ms(y, m, d, h, mi, s) as f64)
 }
 
+/// Latitude and longitude from the four fields at `i` (`1856.123,N,07250.456,E`); None when empty.
+fn position(f: &[&str], i: usize) -> Result<Option<[(Key, f64); 2]>, String> {
+    let one = |i: usize, deg_digits: usize, plus: &str, minus: &str| -> Result<Option<f64>, String> {
+        let Some(_) = num(f, i)? else { return Ok(None) };
+        let s = f[i].trim();
+        let e = || format!("field {i} {s:?} is not a position");
+        if s.len() < deg_digits + 2 || !s.as_bytes()[..deg_digits + 2].iter().all(u8::is_ascii_digit) {
+            return Err(e());
+        }
+        let (d, m): (f64, f64) = (s[..deg_digits].parse().map_err(|_| e())?, s[deg_digits..].parse().map_err(|_| e())?);
+        if m >= 60.0 {
+            return Err(e());
+        }
+        match f.get(i + 1).copied().unwrap_or("").trim() {
+            h if h == plus => Ok(Some(d + m / 60.0)),
+            h if h == minus => Ok(Some(-(d + m / 60.0))),
+            h => Err(format!("field {}: hemisphere {h:?}", i + 1)),
+        }
+    };
+    Ok(match (one(i, 2, "N", "S")?, one(i + 2, 3, "E", "W")?) {
+        (Some(a), Some(o)) => Some([(Key::Lat, a), (Key::Lon, o)]),
+        _ => None,
+    })
+}
+
 /// Decode one line. `Err` is a damaged or implausible sentence: nothing of it is used.
 pub fn decode(line: &[u8], cfg: &ShipCfg) -> Result<Line, String> {
     let (start, b) = body(line)?;
@@ -197,8 +229,12 @@ pub fn decode(line: &[u8], cfg: &ShipCfg) -> Result<Line, String> {
                 let y = 2000 + d[4..].parse::<i64>().map_err(|_| "year".to_string())?;
                 out.push((Key::Utc, utc(field(1), &d[..2], &d[2..4], y)?));
             }
+            out.extend(position(&f, 3)?.into_iter().flatten());
             out.extend(num(&f, 7)?.map(|v| (Key::Sog, v)));
         }
+        // quality 0: no fix
+        "GGA" if !matches!(field(6), "" | "0") => out.extend(position(&f, 2)?.into_iter().flatten()),
+        "GLL" if field(6) == "A" => out.extend(position(&f, 1)?.into_iter().flatten()),
         "HDT" => {
             if let Some(v) = num(&f, 1)? {
                 unit(&f, 2, "T")?;
@@ -268,7 +304,7 @@ pub fn decode(line: &[u8], cfg: &ShipCfg) -> Result<Line, String> {
             *v = -*v;
         }
         // unit changes leave digits no sensor sent (1009.1000000000001)
-        *v = (*v * 1e4).round() / 1e4;
+        *v = (*v * 1e7).round() / 1e7;
     }
     Ok(if out.is_empty() { Line::Unused(id.into()) } else { Line::Values(id.into(), out) })
 }
@@ -330,8 +366,13 @@ mod tests {
         assert_eq!(vals("GPZDA,063002.25,04,01,2027,00,00"), [(Key::Utc, 1_799_044_202_250.0)]);
         assert_eq!(
             vals("GPRMC,063002.00,A,1903.2,N,07218.5,E,12.4,73.5,040127,,,A"),
-            [(Key::Utc, 1_799_044_202_000.0), (Key::Sog, 12.4)]
+            [(Key::Utc, 1_799_044_202_000.0), (Key::Lat, 19.0533333), (Key::Lon, 72.3083333), (Key::Sog, 12.4)]
         );
+        assert_eq!(
+            vals("GPGGA,063002.00,1856.123,S,07250.456,W,1,9,1.0,12.0,M,,M,,"),
+            [(Key::Lat, -18.9353833), (Key::Lon, -72.8409333)]
+        );
+        assert_eq!(vals("GPGLL,0000.000,N,00000.000,E,063002.00,A,A"), [(Key::Lat, 0.0), (Key::Lon, 0.0)]);
         assert_eq!(vals("HEHDT,073.2,T"), [(Key::Heading, 73.2)]);
         assert_eq!(vals("GPVTG,73.5,T,,M,12.4,N,23.0,K,A"), [(Key::Sog, 12.4)]);
         assert_eq!(vals("VDVBW,-1.5,0.1,A,12.4,0.1,A"), [(Key::Stw, -1.5)]);
@@ -361,6 +402,8 @@ mod tests {
             "IIXDR,A,,D,ROLL",
             "IIXDR,A,3.0,D,RUDDER",
             "GPGGA,1,2,3",
+            "GPGGA,063002.00,,,,,0,0,,,M,,M,,",
+            "GPGLL,1856.123,N,07250.456,E,063002.00,V,N",
             "PASHR,1,2,3",
         ] {
             assert!(matches!(dec(s), Ok(Line::Unused(_))), "{s}: {:?}", dec(s));
@@ -382,6 +425,9 @@ mod tests {
             "GPZDA,250000.00,04,01,2027,00,00",
             "GPZDA,063002.00,31,02,2027,00,00",
             "GPZDA,063002.00,04,01,1980,00,00",
+            "GPGLL,1866.123,N,07250.456,E,063002.00,A,A",
+            "GPGLL,1856.123,E,07250.456,N,063002.00,A,A",
+            "GPGLL,9156.123,N,07250.456,E,063002.00,A,A",
             "IIXDR,A,95.0,D,ROLL",
             "IIXDR,A,0.05,R,ROLL", // radians
             "WIMDA,29.80,I,10.093,B,27.4,C",

@@ -2,7 +2,7 @@
 //! reference unit, anemometer, gyrocompass, speed log, weather station), checks and timestamps them, and gives
 //! every video frame the readings that belong to it.
 //!
-//! * [`nmea`]: framing, checksum and decoding (ZDA, RMC, XDR, HDT, VTG, VBW, MWV, MWD, MDA).
+//! * [`nmea`]: framing, checksum and decoding (ZDA, RMC, GGA, GLL, XDR, HDT, VTG, VBW, MWV, MWD, MDA).
 //! * [`config`]: `[[nmea]]` (where sentences come from) and `[ship]` (what is shown, and how old it may be).
 //! * [`hub`]: the timestamped readings, and [`Hub::view`]: what to show on a frame taken at a given moment.
 //! * [`readers`]: one thread per link (UDP, TCP or a serial line), reconnecting on its own.
@@ -19,6 +19,6 @@ pub mod readers;
 pub mod sim;
 pub mod time;
 
-pub use config::{check, LinkSpec, ShipCfg, Transport, WindRef};
+pub use config::{check, LinkSpec, ShipCfg, Transport, WindDir, WindRef, YawStyle};
 pub use hub::{Hub, LinkView, Shown, View};
 pub use nmea::Key;

@@ -1,5 +1,5 @@
 //! The timestamped readings, and what a frame shows.
-use crate::config::{LinkSpec, ShipCfg, WindRef};
+use crate::config::{LinkSpec, ShipCfg, WindDir, WindRef, YawStyle};
 use crate::nmea::{decode, Key, Line};
 use crate::time::civil;
 use serde::Serialize;
@@ -27,6 +27,14 @@ pub struct Shown {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct View {
     pub wind: WindRef,
+    pub wind_dir: WindDir,
+    pub yaw_style: YawStyle,
+    /// the clock beside the GPS time: minutes from UTC, and its name
+    pub utc_offset_min: i32,
+    pub clock: String,
+    /// where the shown wind comes from, as `wind_dir` says. Wind on deck in compass degrees needs the heading too:
+    /// without a fresh one it is None.
+    pub wind_from: Option<Shown>,
     /// GPS time at the frame: the last GPS time, carried forward by the time since it arrived
     pub utc_ms: Option<i64>,
     #[serde(flatten)]
@@ -46,35 +54,51 @@ impl View {
             Some(v) => format!("{v:.d$}{unit}"),
             None => "NO DATA".into(),
         };
-        let deg = |k: Key, after: &str| self.get(k).map(|v| format!("{:03}\u{b0}{after}", v.round() as i64 % 360));
-        let utc = match self.utc_ms.map(civil) {
+        let d3 = |v: f64, after: &str| format!("{:03}\u{b0}{after}", v.round() as i64 % 360);
+        let utc = match self.utc_ms.map(|m| civil(m + i64::from(self.utc_offset_min) * 60_000)) {
             Some((y, m, d, h, mi, s, _)) => {
-                format!("{d:02} {} {y} {h:02}:{mi:02}:{s:02} UTC", MONTHS[(m - 1) as usize])
+                format!("{d:02} {} {y} {h:02}:{mi:02}:{s:02} {}", MONTHS[(m - 1) as usize], self.clock)
             }
             None => "GPS time NO DATA".into(),
         };
-        let (speed, dir, what) = match self.wind {
-            WindRef::Relative => (Key::RelWindSpeed, deg(Key::RelWindAngle, " from bow"), "Wind on deck"),
-            WindRef::True => (Key::TrueWindSpeed, deg(Key::TrueWindDir, " true"), "True wind"),
+        let (speed, what) = match self.wind {
+            WindRef::Relative => (Key::RelWindSpeed, "Wind on deck"),
+            WindRef::True => (Key::TrueWindSpeed, "True wind"),
         };
-        let wind = match dir {
-            Some(d) => format!("{} {d}", num(speed, 1, false, " kn")),
-            None => "NO DATA".into(),
+        let from = if self.wind == WindRef::Relative && self.wind_dir == WindDir::Bow { " off the bow" } else { " true" };
+        let dir = self.wind_from.map_or("NO DATA".into(), |s| d3(s.v, from));
+        let position = match (self.get(Key::Lat), self.get(Key::Lon)) {
+            (Some(a), Some(o)) => format!("{} {}", dm(a, 2, 'N', 'S'), dm(o, 3, 'E', 'W')),
+            _ => "Position NO DATA".into(),
+        };
+        let yaw = match self.yaw_style {
+            YawStyle::Signed => num(Key::Yaw, 1, true, "\u{b0}"),
+            YawStyle::Compass => self
+                .get(Key::Yaw)
+                .map_or("NO DATA".into(), |v| format!("{:05.1}\u{b0}", (v.rem_euclid(360.0) * 10.0).round() / 10.0 % 360.0)),
         };
         [
             utc,
+            position,
             format!("Roll {}", num(Key::Roll, 1, true, "\u{b0}")),
             format!("Pitch {}", num(Key::Pitch, 1, true, "\u{b0}")),
-            format!("Yaw {}", num(Key::Yaw, 1, true, "\u{b0}")),
+            format!("Yaw {yaw}"),
             format!("Heave {}", num(Key::Heave, 2, true, " m")),
-            format!("{what} {wind}"),
-            format!("Heading {}", deg(Key::Heading, " true").unwrap_or_else(|| "NO DATA".into())),
+            format!("{what} {} from {dir}", num(speed, 1, false, " kn")),
+            format!("Heading {}", self.get(Key::Heading).map_or("NO DATA".into(), |v| d3(v, " true"))),
             format!("Speed {}", num(Key::Sog, 1, false, " kn")),
             format!("Pressure {}", num(Key::Pressure, 1, false, " hPa")),
             format!("Air {}", num(Key::AirTemp, 1, false, " \u{b0}C")),
         ]
         .join(" \u{b7} ")
     }
+}
+
+/// `18° 56.123' N`
+fn dm(v: f64, width: usize, plus: char, minus: char) -> String {
+    let thousandths = (v.abs() * 60_000.0).round() as u64;
+    let (d, m) = (thousandths / 60_000, (thousandths % 60_000) as f64 / 1000.0);
+    format!("{d:0width$}\u{b0} {m:06.3}' {}", if v < 0.0 { minus } else { plus })
 }
 
 #[derive(Clone, Debug, Default)]
@@ -195,8 +219,20 @@ impl Hub {
             WindRef::Relative => [Key::TrueWindSpeed, Key::TrueWindDir],
             WindRef::True => [Key::RelWindSpeed, Key::RelWindAngle],
         };
+        let wind_from = match (self.cfg.wind, self.cfg.wind_dir) {
+            (WindRef::True, _) => find(Key::TrueWindDir),
+            (WindRef::Relative, WindDir::Bow) => find(Key::RelWindAngle),
+            (WindRef::Relative, WindDir::Compass) => find(Key::RelWindAngle)
+                .zip(find(Key::Heading))
+                .map(|(w, h)| Shown { v: ((w.v + h.v) % 360.0 * 10.0).round() / 10.0, age_s: w.age_s.max(h.age_s) }),
+        };
         View {
             wind: self.cfg.wind,
+            wind_dir: self.cfg.wind_dir,
+            yaw_style: self.cfg.yaw,
+            utc_offset_min: self.cfg.offset_min().unwrap_or(0),
+            clock: self.cfg.clock_name(),
+            wind_from,
             utc_ms: find(Key::Utc).map(|s| (s.v + s.age_s * 1000.0).round() as i64),
             values: Key::ALL.into_iter().filter(|k| *k != Key::Utc && !hidden.contains(k)).map(|k| (k, find(k))).collect(),
         }
@@ -343,10 +379,35 @@ mod tests {
         assert_eq!((j["wind"].as_str(), j["roll"]["v"].as_f64(), j["pitch"].is_null()), (Some("true"), Some(-2.5), true));
         let c = v.caption();
         assert!(
-            c.contains("Roll -2.5\u{b0}") && c.contains("Pitch NO DATA") && c.contains("True wind 21.0 kn 128\u{b0} true"),
+            c.contains("Roll -2.5\u{b0}") && c.contains("Pitch NO DATA") && c.contains("True wind 21.0 kn from 128\u{b0} true"),
             "{c}"
         );
         assert!(c.starts_with("GPS time NO DATA"), "{c}");
+    }
+
+    #[test]
+    fn position_local_time_and_wind_by_compass() {
+        let cfg = ShipCfg { utc_offset: "+05:30".into(), time_label: Some("IST".into()), ..Default::default() };
+        cfg.check().unwrap();
+        let h = Hub::new(cfg, &[]);
+        let t = h.epoch + ms(10);
+        for s in [
+            "GPRMC,090215.00,A,1856.123,N,07250.456,E,12.4,42.0,100726,,,A",
+            "HEHDT,42.0,T",
+            "WIMWV,86.0,R,18.6,N,A",
+            "IIXDR,A,45.3,D,YAW",
+        ] {
+            h.ingest("b", encode(s).as_bytes(), t);
+        }
+        let v = h.view(t);
+        assert_eq!(v.wind_from.unwrap().v, 128.0);
+        let c = v.caption();
+        assert!(c.starts_with("10 Jul 2026 14:32:15 IST \u{b7} 18\u{b0} 56.123' N 072\u{b0} 50.456' E \u{b7} "), "{c}");
+        assert!(c.contains("Yaw 045.3\u{b0}") && c.contains("Wind on deck 18.6 kn from 128\u{b0} true"), "{c}");
+        // the heading is shown for 1 s: after that the wind keeps its speed and loses its compass direction
+        let v = h.view(t + ms(1500));
+        assert!(v.wind_from.is_none() && v.values[&Key::RelWindSpeed].is_some());
+        assert_eq!(dm(-0.99999999, 3, 'E', 'W'), "001\u{b0} 00.000' W");
     }
 
     #[test]

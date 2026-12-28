@@ -185,9 +185,9 @@ Switch a signal off when the activity ends. Each change is recorded with your na
 
 ## Ship data
 
-On a vessel, a strip along the bottom of each picture shows the ship's time, motion, wind, heading, speed and
-weather at that frame. **NO DATA** means the sensor has gone quiet: report it, and do not assume the last value
-still holds. Untick **show over the video** to see what the strip covers. See [Ship data](ship-data.md).
+On a vessel, cards on each picture show the ship's time, position, motion, wind, heading, speed and weather at that
+frame, and the camera's zoom, preset and IR mode. **NO DATA** means the sensor has gone quiet: report it, and do not assume the last value
+still holds. Untick **show over the video** to see what the cards cover. See [Ship data](ship-data.md).
 
 ## Rules & evidence
 

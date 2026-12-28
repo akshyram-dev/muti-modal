@@ -11,6 +11,7 @@ sensors as **NMEA 0183** sentences, over UDP, TCP or a serial line.
 VisionGuard360 only **reads** the sensors. The readings are information for people: no rule uses them.
 
 - [What is shown](#what-is-shown)
+- [Header bar and camera status](#header-bar-and-camera-status)
 - [NO DATA](#no-data)
 - [Connecting the sensors](#connecting-the-sensors)
 - [Choosing what is shown](#choosing-what-is-shown)
@@ -21,27 +22,60 @@ VisionGuard360 only **reads** the sensors. The readings are information for peop
 
 ## What is shown
 
-| on the video | sentences read | shown as |
+| card | sentences read | shown as |
 |---|---|---|
-| GPS time (UTC) | ZDA, RMC | date and time at the frame |
-| Roll / pitch | XDR (`ROLL`, `PTCH` or `PITCH`) | degrees; + is starboard down, bow up |
-| Yaw / heave | XDR (`YAW`, `HEAV` or `HEAVE`) | degrees; metres, + is up |
-| Wind on deck | MWV with `R` | knots, and the angle from the bow to starboard or port |
-| (or true wind) | MWD | knots, and the direction it comes from |
-| Heading / speed | HDT; VTG, RMC | degrees true; knots over ground |
-| Pressure / air | MDA, or XDR (`BARO`; `AIRT` or `TEMPAIR`) | hPa; °C |
+| A Date & GPS time | ZDA, RMC; position: RMC, GGA, GLL | date (day-month-year), time on the site's clock, latitude and longitude |
+| B Roll & pitch | XDR (`ROLL`, `PTCH` or `PITCH`) | degrees; + is starboard down, bow up |
+| C Yaw & heave | XDR (`YAW`, `HEAV` or `HEAVE`) | 0 to 360 degrees, or signed; metres, + is up |
+| D Wind on deck | MWV with `R`, and HDT for its compass direction | knots; where it comes from, `128° (SE)` |
+| (or True wind) | MWD | knots; where it comes from |
+| E Ship's heading & speed | HDT; VTG, RMC | degrees true; knots over ground |
+| F Pressure & temperature | MDA, or XDR (`BARO`; `AIRT` or `TEMPAIR`) | hPa; °C |
+
+**Wind on deck** is the wind people feel: the real wind and the ship's own movement together. The sensor gives its
+angle from the bow; the card turns that by the ship's heading into a compass direction. Without a fresh heading the
+direction reads NO DATA and the speed stays. Set `wind_dir = "bow"` for the angle from the bow, `086° STBD`.
 
 Speed through the water (VBW) is read too, and is in `GET /api/ship` and the clip manifests, not on the video.
 Other sentences on the same link are ignored. Motion sensors often send a maker's own sentence instead of XDR
 (such as `$PASHR`): those are **not** read. Set the sensor to send XDR.
 
-**Live → Ship data → show over the video** hides or shows the strip in this browser. It covers the bottom edge of
-the picture, so hide it when you need to see what is there.
+A camera with ship data takes the whole row on the Live page, and the button at its corner shows it full screen. On
+a phone or a small window the cards become a strip along the foot of the picture. **Live → Ship data → show over the
+video** hides or shows them in this browser: hide them when you need to see what they cover.
+
+## Header bar and camera status
+
+`[camera.overlay]`, under the camera in site.toml, adds a header bar with the camera's names. With `status = true` it
+also adds the camera's zoom, preset and IR mode along the foot:
+
+```toml
+[[camera]]
+name = "BOW"
+url = "rtsp://10.0.0.21/stream1"
+onvif_snapshot = "http://10.0.0.21/onvif/device_service"
+user = "viewer"
+password_file = "secrets/bow"
+
+[camera.overlay]
+maker = "Honeywell"                 # shown as plain text
+model = "HEIPTZ-2201W-IR"
+label = "CAM-01 - Fo'c'sle Deck"    # default: the camera's name
+status = true                       # needs onvif or onvif_snapshot
+optical_zoom = 30.0                 # the lens, from its data sheet
+```
+
+- The status is read from the camera over ONVIF every 2 s, and **only read**: nothing here can move the camera or
+  change a setting. What the camera does not report, or has not reported for 10 s, reads NO DATA.
+- **Zoom** is worked out from the camera's 0 to 1 zoom position, taking it as even over the lens's range. Cameras
+  differ, so compare it with the camera's own display. Without `optical_zoom` it is a percentage.
+- **Preset** is the one whose position the camera is at, or NONE between presets.
+- **IR mode** follows the IR-cut filter: filter in place is OFF, moved away is ON, AUTO when the camera decides.
 
 ## NO DATA
 
 A reading is shown only while it is fresh: up to 1 s for roll, pitch, yaw, heave and heading, and 3 s for the
-rest. After that the strip says **NO DATA**: an old number that looks live is worse than none. (A
+rest. After that the card says **NO DATA**: an old number that looks live is worse than none. (A
 [site signal](site-signals.md#fail-safe) does the opposite and counts as energised when stale, because it arms
 zones.)
 
@@ -51,7 +85,7 @@ These sentences are thrown away and counted as rejected:
 - a value outside what is possible (a heading of 361°);
 - a unit that is not understood (roll in radians).
 
-A value its sensor flags as not valid is not shown either. If the picture itself stops for 5 s, the strip says
+A value its sensor flags as not valid is not shown either. If the picture itself stops for 5 s, it says
 **NO NEW FRAME**: its readings belong to the picture still shown.
 
 ## Connecting the sensors
@@ -92,6 +126,10 @@ counts, and what is wrong with it; hover over a link for the last rejected sente
 [ship]
 cameras = ["BOW", "CRANE-DECK"]   # default: all
 wind = "relative"                 # as felt on deck; or "true"
+wind_dir = "compass"              # or "bow": the angle from the bow
+yaw = "compass"                   # 0 to 360; or "signed"
+utc_offset = "+05:30"             # the clock on the video (default UTC); it does not follow summer time
+time_label = "IST"                # its name
 max_age_s = 3.0                   # oldest reading shown
 motion_max_age_s = 1.0            # the same for roll, pitch, yaw, heave and heading
 video_delay_ms = 0                # see "Matching readings to frames"

@@ -8,7 +8,8 @@
 //! 3. **Stream**: the live frames (the caller upscales them).
 //!
 //! SAFETY: the ONVIF client below implements read-only operations ONLY: GetCapabilities, GetProfiles and
-//! GetSnapshotUri (plus the HTTP GET of the snapshot). It never sends PTZ, imaging, relay, reboot, set-*
+//! GetSnapshotUri (plus the HTTP GET of the snapshot); osd.rs adds the PTZ and imaging *reads* GetStatus, GetPresets
+//! and GetImagingSettings. It never sends PTZ moves, imaging changes, relay, reboot, set-*
 //! or any other state-changing request, and has no generic "call this action" entry point.
 use crate::site::{CamInfo, CaptureMode};
 use base64::Engine as _;
@@ -118,14 +119,14 @@ pub fn describe(g: &Grab) -> String {
 // ---------------------------------------------------------------- XML (minimal, by local tag name)
 
 /// An opening tag found by [`find_tag`]: its text between `<` and `>`, and where its content starts.
-struct Tag<'a> {
-    open: &'a str,
-    start: usize,
-    content: usize,
+pub(crate) struct Tag<'a> {
+    pub(crate) open: &'a str,
+    pub(crate) start: usize,
+    pub(crate) content: usize,
 }
 
 /// The first opening tag at or after `from` whose local name (prefix stripped) is `local`.
-fn find_tag<'a>(xml: &'a str, local: &str, from: usize) -> Option<Tag<'a>> {
+pub(crate) fn find_tag<'a>(xml: &'a str, local: &str, from: usize) -> Option<Tag<'a>> {
     let mut i = from;
     while let Some(p) = xml.get(i..)?.find('<') {
         let s = i + p;
@@ -144,7 +145,7 @@ fn find_tag<'a>(xml: &'a str, local: &str, from: usize) -> Option<Tag<'a>> {
 }
 
 /// The text of the first `<..:local>` at or after `from`.
-fn tag_text(xml: &str, local: &str, from: usize) -> Option<String> {
+pub(crate) fn tag_text(xml: &str, local: &str, from: usize) -> Option<String> {
     let t = find_tag(xml, local, from)?;
     if t.open.ends_with('/') {
         return None;
@@ -153,7 +154,7 @@ fn tag_text(xml: &str, local: &str, from: usize) -> Option<String> {
     Some(unescape(xml[t.content..t.content + e].trim()))
 }
 
-fn attr(open: &str, name: &str) -> Option<String> {
+pub(crate) fn attr(open: &str, name: &str) -> Option<String> {
     let k = format!("{name}=");
     let mut from = 0;
     while let Some(p) = open[from..].find(&k) {
@@ -178,7 +179,7 @@ fn unescape(s: &str) -> String {
     s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
 }
 
-fn escape(s: &str) -> String {
+pub(crate) fn escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
@@ -338,7 +339,7 @@ fn agent() -> ureq::Agent {
     )
 }
 
-fn soap(url: &str, user: Option<&str>, password: Option<&str>, body: &str) -> Result<String, OnvifError> {
+pub(crate) fn soap(url: &str, user: Option<&str>, password: Option<&str>, body: &str) -> Result<String, OnvifError> {
     let header = match (user, password) {
         (Some(u), Some(p)) => security_header(u, p),
         _ => String::new(),
