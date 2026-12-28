@@ -25,11 +25,11 @@ VisionGuard360 only **reads** the sensors. The readings are information for peop
 | card | sentences read | shown as |
 |---|---|---|
 | A Date & GPS time | ZDA, RMC; position: RMC, GGA, GLL | date (day-month-year), time on the site's clock, latitude and longitude |
-| B Roll & pitch | XDR (`ROLL`, `PTCH` or `PITCH`) | degrees; + is starboard down, bow up |
-| C Yaw & heave | XDR (`YAW`, `HEAV` or `HEAVE`) | 0 to 360 degrees, or signed; metres, + is up |
+| B Roll & pitch | XDR (`ROLL`, `PTCH` or `PITCH`), or `$PASHR` | degrees; + is starboard down, bow up |
+| C Yaw & heave | XDR (`YAW`, `HEAV` or `HEAVE`), or `$PASHR` | 0 to 360 degrees, or signed; metres, + is up |
 | D Wind on deck | MWV with `R`, and HDT for its compass direction | knots; where it comes from, `128° (SE)` |
 | (or True wind) | MWD | knots; where it comes from |
-| E Ship's heading & speed | HDT; VTG, RMC | degrees true; knots over ground |
+| E Ship's heading & speed | HDT or `$PASHR`; VTG, RMC | degrees true; knots over ground |
 | F Pressure & temperature | MDA, or XDR (`BARO`; `AIRT` or `TEMPAIR`) | hPa; °C |
 
 **Wind on deck** is the wind people feel: the real wind and the ship's own movement together. The sensor gives its
@@ -37,8 +37,20 @@ angle from the bow; the card turns that by the ship's heading into a compass dir
 direction reads NO DATA and the speed stays. Set `wind_dir = "bow"` for the angle from the bow, `086° STBD`.
 
 Speed through the water (VBW) is read too, and is in `GET /api/ship` and the clip manifests, not on the video.
-Other sentences on the same link are ignored. Motion sensors often send a maker's own sentence instead of XDR
-(such as `$PASHR`): those are **not** read. Set the sensor to send XDR.
+Other sentences on the same link are ignored.
+
+**`$PASHR`** is the attitude sentence of many motion sensors (NovAtel, Applanix, Trimble). It is read in this form:
+
+`$PASHR,time,heading,T,roll,pitch,heave,roll accuracy,pitch accuracy,heading accuracy,GNSS quality,INS status`
+
+- The INS status may be left out. When it is 0 (not aligned), nothing is read.
+- When the GNSS quality is 0 (no fix) or `T` is missing, the heading is not read; roll, pitch and heave still are.
+- Its heading is also shown as yaw, unless `yaw = "signed"`.
+- **If the ship also has a gyrocompass, name it in `[ship.only]`** (`heading = "HEHDT"`), or the heading jumps
+  between the two.
+- Ashtech's older `$PASHR,ATT`, `AT2` and `POS` sentences are ignored: they use another order.
+
+Other makers' own sentences are not read. Set the sensor to send XDR.
 
 A camera with ship data takes the whole row on the Live page, and the button at its corner shows it full screen. On
 a phone or a small window the cards become a strip along the foot of the picture. **Live → Ship data → show over the
@@ -101,6 +113,15 @@ listen = "0.0.0.0:10110"
 # multicast = "239.192.0.1"       # also join this group (IEC 61162-450 datagrams are understood)
 allow = ["192.168.20.5"]          # accept only these senders; anyone on the network can send UDP
 
+# the ship's integrated bridge system (IBS), on a network port of this computer kept for it
+[[nmea]]
+name = "ibs"
+source = "udp"
+listen = "0.0.0.0:60001"          # port and group: from the IBS maker's list
+multicast = "239.192.0.1"
+interface = "eth1"                # listen on this network port only (its name in `ip link`)
+allow = ["192.168.30.5"]          # the IBS sender
+
 # a serial-to-Ethernet server
 [[nmea]]
 name = "weather"
@@ -114,6 +135,17 @@ source = "serial"
 device = "/dev/ttyUSB0"
 baud = 4800                       # 38400 for high-speed sensors
 ```
+
+**An IBS over Ethernet (IEC 61162-450)** sends its sentences to one or more multicast groups. Give one `[[nmea]]`
+per group, each with its own port. Binary messages, such as NMEA 2000 over Ethernet, are not read.
+
+- **Set `interface`** when the computer has more than one network port. Without it, the operating system chooses the
+  port that asks for the group. It can choose the wrong one, and then nothing arrives. It needs Linux 5.7 or later.
+- VisionGuard360 sends no data on this link, but the operating system does announce the group to the switch (IGMP).
+  On a one-way link that announcement cannot arrive, so the sending side must be set to always send the group.
+- Do not join the IBS network and the camera network. Connect in the way the IBS maker approves.
+- If `sudo tcpdump -i eth1 udp` shows the data and the link does not, check the firewall, and Linux's reverse-path
+  filter (`rp_filter`), which drops senders outside the port's own address range.
 
 A link that fails is tried again on its own. **Live → Ship data** lists each link with its last sentence, its
 counts, and what is wrong with it; hover over a link for the last rejected sentence.

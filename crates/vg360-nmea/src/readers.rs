@@ -52,12 +52,48 @@ fn idle(e: &std::io::Error) -> bool {
     matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted)
 }
 
-fn udp(l: &LinkSpec, hub: &Hub, stop: &AtomicBool) -> Result<(), String> {
+/// The number Linux knows a network port by. It changes when a USB adapter is plugged in again.
+#[cfg(target_os = "linux")]
+fn port_index(name: &str) -> Result<u32, String> {
+    let n = std::fs::read_to_string(format!("/sys/class/net/{name}/ifindex")).ok();
+    n.and_then(|n| n.trim().parse().ok()).ok_or_else(|| format!("no network port {name:?} on this computer"))
+}
+
+/// A socket that hears one network port only: neither datagrams nor the group's from any other.
+#[cfg(target_os = "linux")]
+fn bind_on(name: &str, addr: &str, group: Option<Ipv4Addr>) -> Result<UdpSocket, String> {
+    use socket2::{Domain, InterfaceIndexOrAddress, Socket, Type};
+    let a: SocketAddr = addr.parse().map_err(|_| format!("{addr}: not an address"))?;
+    let index = port_index(name)?;
+    let s = Socket::new(Domain::for_address(a), Type::DGRAM, None).map_err(|e| e.to_string())?;
+    // before bind: nothing from another port may be queued in between
+    s.bind_device(Some(name.as_bytes())).map_err(|e| format!("network port {name}: {e}"))?;
+    s.bind(&a.into()).map_err(|e| format!("{addr}: {e}"))?;
+    if let Some(g) = group {
+        s.join_multicast_v4_n(&g, &InterfaceIndexOrAddress::Index(index)).map_err(|e| format!("group {g} on {name}: {e}"))?;
+    }
+    Ok(s.into())
+}
+
+fn udp_socket(l: &LinkSpec) -> Result<UdpSocket, String> {
     let addr = l.listen.as_deref().unwrap_or("");
+    if let Some(name) = &l.interface {
+        #[cfg(target_os = "linux")]
+        return bind_on(name, addr, l.multicast);
+        #[cfg(not(target_os = "linux"))]
+        return Err(format!("interface = {name:?} needs Linux"));
+    }
     let s = UdpSocket::bind(addr).map_err(|e| format!("{addr}: {e}"))?;
     if let Some(g) = l.multicast {
         s.join_multicast_v4(&g, &Ipv4Addr::UNSPECIFIED).map_err(|e| format!("group {g}: {e}"))?;
     }
+    Ok(s)
+}
+
+fn udp(l: &LinkSpec, hub: &Hub, stop: &AtomicBool) -> Result<(), String> {
+    let s = udp_socket(l)?;
+    #[cfg(target_os = "linux")]
+    let index = l.interface.as_deref().map(port_index).transpose()?;
     s.set_read_timeout(Some(WAIT)).map_err(|e| e.to_string())?;
     let mut buf = [0u8; 65_536];
     while !stop.load(Ordering::Relaxed) {
@@ -72,7 +108,15 @@ fn udp(l: &LinkSpec, hub: &Hub, stop: &AtomicBool) -> Result<(), String> {
                     hub.ingest(&l.name, line, at);
                 }
             }
-            Err(e) if idle(&e) => {}
+            Err(e) if idle(&e) => {
+                // a port that went away and came back is a new one to Linux: this socket would stay deaf
+                #[cfg(target_os = "linux")]
+                if let Some(name) = &l.interface {
+                    if Some(port_index(name)?) != index {
+                        return Err(format!("network port {name} was replaced"));
+                    }
+                }
+            }
             Err(e) => return Err(e.to_string()),
         }
     }

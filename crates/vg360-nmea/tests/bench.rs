@@ -5,7 +5,7 @@ use std::net::{TcpListener, UdpSocket};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use vg360_nmea::nmea::{decode, encode, Line};
-use vg360_nmea::sim::{damage, sentences, truth, Rng};
+use vg360_nmea::sim::{damage, pashr, sentences, truth, Rng};
 use vg360_nmea::{readers, Hub, Key, LinkSpec, ShipCfg};
 
 fn hub(link: serde_json::Value) -> (Arc<Hub>, readers::Readers) {
@@ -66,6 +66,33 @@ fn udp_from_an_unlisted_sender_is_ignored() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(h.links(Instant::now())[0].received, 0);
+    r.stop();
+}
+
+/// An IBS network on a port of its own: IEC 61162-450 datagrams to a group, heard on the named port only.
+#[cfg(target_os = "linux")]
+#[test]
+fn udp_group_on_a_named_network_port() {
+    let port = free_udp();
+    let (h, r) = hub(serde_json::json!({"name": "ibs", "source": "udp", "listen": format!("0.0.0.0:{port}"),
+                                        "multicast": "239.192.0.4", "interface": "lo"}));
+    let s = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None).unwrap();
+    s.set_multicast_if_v4(&std::net::Ipv4Addr::LOCALHOST).unwrap();
+    let to = std::net::SocketAddr::from(([239, 192, 0, 4], port)).into();
+    let d = format!("UdPbC\0\\s:II0001,n:1*00\\{}", pashr(0, 1_799_044_200_000));
+    until(Duration::from_secs(3), || {
+        s.send_to(d.as_bytes(), &to).unwrap();
+        heading(&h).is_some()
+    });
+    let v = h.view(Instant::now()).values[&Key::Roll].unwrap().v;
+    assert!((v - truth(0.0).roll).abs() < 0.006, "{v}");
+    r.stop();
+}
+
+#[test]
+fn a_missing_network_port_is_reported() {
+    let (h, r) = hub(serde_json::json!({"name": "ibs", "source": "udp", "listen": "0.0.0.0:0", "interface": "nosuch0"}));
+    until(Duration::from_secs(2), || h.links(Instant::now())[0].error.as_deref().is_some_and(|e| e.contains("nosuch0")));
     r.stop();
 }
 
@@ -150,7 +177,9 @@ fn a_simulated_minute_matches_the_truth() {
 #[test]
 fn damaged_sentences_are_rejected_mcc() {
     let (cfg, mut r) = (ShipCfg::default(), Rng(11));
-    let pool: Vec<String> = (0..200).flat_map(|t| sentences(t, 1_799_044_200_000 + t as i64 * 100, true)).collect();
+    let utc = |t: u64| 1_799_044_200_000 + t as i64 * 100;
+    let mut pool: Vec<String> = (0..200).flat_map(|t| sentences(t, utc(t), true)).collect();
+    pool.extend((0..200).map(|t| pashr(t, utc(t))));
     let (mut tp, mut tn, mut fp, mut fneg) = (0f64, 0f64, 0f64, 0f64);
     for i in 0..100_000 {
         let s = &pool[r.below(pool.len())];
