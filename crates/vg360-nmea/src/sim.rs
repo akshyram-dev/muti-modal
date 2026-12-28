@@ -52,8 +52,13 @@ pub fn sentences(tick: u64, utc_ms: i64, wind: bool) -> Vec<String> {
     let v = truth(tick as f64 / 10.0);
     // a value that rounds up to 360.0 is 0.0
     let deg = |x: f64| if x >= 359.95 { 0.0 } else { x };
+    // an inertial sensor gives yaw as a compass angle; the position runs on from off Mumbai
+    let yaw = deg((v.heading + 0.4).rem_euclid(360.0));
+    let nm = v.sog * tick as f64 / 36_000.0;
+    let lat = 18.0 * 60.0 + 56.123 + nm * v.cog.to_radians().cos();
+    let lon = 72.0 * 60.0 + 50.456 + nm * v.cog.to_radians().sin() / 18.9f64.to_radians().cos();
     let mut o = vec![
-        encode(&format!("IIXDR,A,{:.2},D,ROLL,A,{:.2},D,PTCH,D,{:.2},M,HEAV,A,{:.2},D,YAW", v.roll, v.pitch, v.heave, v.yaw)),
+        encode(&format!("IIXDR,A,{:.2},D,ROLL,A,{:.2},D,PTCH,D,{:.2},M,HEAV,A,{:.2},D,YAW", v.roll, v.pitch, v.heave, yaw)),
         encode(&format!("HEHDT,{:.1},T", deg(v.heading))),
     ];
     if tick.is_multiple_of(5) && wind {
@@ -63,6 +68,15 @@ pub fn sentences(tick: u64, utc_ms: i64, wind: bool) -> Vec<String> {
         let (y, mo, d, h, mi, s, ms) = civil(utc_ms);
         let hms = format!("{h:02}{mi:02}{s:02}.{:02}", ms / 10);
         o.push(encode(&format!("GPZDA,{hms},{d:02},{mo:02},{y},00,00")));
+        let dm = |x: f64, w: usize| format!("{:0w$}{:06.3}", (x / 60.0).floor() as i64, x % 60.0);
+        o.push(encode(&format!(
+            "GPRMC,{hms},A,{},N,{},E,{:.1},{:.1},{d:02}{mo:02}{:02},,,A",
+            dm(lat, 2),
+            dm(lon, 3),
+            v.sog,
+            v.cog,
+            y % 100
+        )));
         o.push(encode(&format!("GPVTG,{:.1},T,,M,{:.1},N,{:.1},K,A", v.cog, v.sog, v.sog * 1.852)));
         o.push(encode(&format!("VDVBW,{:.1},0.1,A,{:.1},0.1,A", v.sog - 0.5, v.sog)));
         if wind {

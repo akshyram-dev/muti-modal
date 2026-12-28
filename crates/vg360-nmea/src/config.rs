@@ -88,6 +88,28 @@ pub enum WindRef {
     True,
 }
 
+/// How a wind direction is given.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WindDir {
+    /// degrees true: the angle from the bow turned by the ship's heading (`128° (SE)`)
+    #[default]
+    Compass,
+    /// the angle from the bow, to starboard or port
+    Bow,
+}
+
+/// How yaw is shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum YawStyle {
+    /// 0 to 360 degrees, as an inertial sensor gives it (`045.3°`)
+    #[default]
+    Compass,
+    /// the swing about the course, with its sign
+    Signed,
+}
+
 /// `[ship]`: what is shown over the video.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -95,6 +117,11 @@ pub struct ShipCfg {
     /// cameras that show ship data (empty: every camera of the site)
     pub cameras: Vec<String>,
     pub wind: WindRef,
+    pub wind_dir: WindDir,
+    pub yaw: YawStyle,
+    /// the clock on the video: hours from UTC (`+05:30`), and the name beside it (`IST`)
+    pub utc_offset: String,
+    pub time_label: Option<String>,
     /// oldest reading shown, seconds
     pub max_age_s: f64,
     /// the same for roll, pitch, yaw, heave and heading, which change within a second
@@ -115,6 +142,10 @@ impl Default for ShipCfg {
         ShipCfg {
             cameras: vec![],
             wind: WindRef::Relative,
+            wind_dir: WindDir::Compass,
+            yaw: YawStyle::Compass,
+            utc_offset: "+00:00".into(),
+            time_label: None,
             max_age_s: 3.0,
             motion_max_age_s: 1.0,
             video_delay_ms: 0,
@@ -128,7 +159,37 @@ impl Default for ShipCfg {
 const SIGNED: [Key; 4] = [Key::Roll, Key::Pitch, Key::Yaw, Key::Heave];
 
 impl ShipCfg {
+    /// `utc_offset` in minutes
+    pub fn offset_min(&self) -> Option<i32> {
+        let (sign, r) = match self.utc_offset.split_at_checked(1)? {
+            ("+", r) => (1, r),
+            ("-", r) => (-1, r),
+            _ => return None,
+        };
+        let (h, m) = r.split_once(':')?;
+        if h.len() != 2 || m.len() != 2 || !(h.bytes().chain(m.bytes())).all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let (h, m): (i32, i32) = (h.parse().ok()?, m.parse().ok()?);
+        (m < 60 && h * 60 + m <= 14 * 60).then_some(sign * (h * 60 + m))
+    }
+
+    /// The name of the clock: `time_label`, or `UTC` with its offset.
+    pub fn clock_name(&self) -> String {
+        match (&self.time_label, self.offset_min()) {
+            (Some(l), _) => l.clone(),
+            (None, Some(0) | None) => "UTC".into(),
+            (None, Some(_)) => format!("UTC{}", self.utc_offset),
+        }
+    }
+
     pub fn check(&self) -> Result<(), String> {
+        if self.offset_min().is_none() {
+            return Err(format!("[ship] utc_offset = {:?}: use \"+05:30\" or \"-03:00\"", self.utc_offset));
+        }
+        if self.time_label.as_ref().is_some_and(|l| l.is_empty() || l.chars().count() > 8) {
+            return Err("[ship] time_label: 1 to 8 characters, such as \"IST\"".into());
+        }
         for (n, s) in [("max_age_s", self.max_age_s), ("motion_max_age_s", self.motion_max_age_s)] {
             if !(s.is_finite() && (0.1..=60.0).contains(&s)) {
                 return Err(format!("[ship] {n} = {s}: use 0.1 to 60"));
@@ -239,6 +300,14 @@ mod tests {
         assert!(ck(json!({"cameras": ["BOW"], "wind": "true", "only": {"heading": "HEHDT"},
                           "xdr": {"ROLL#1": "roll"}, "flip": ["roll"], "video_delay_ms": 300}))
         .is_ok());
+        assert!(ck(json!({"utc_offset": "+05:30", "time_label": "IST", "wind_dir": "bow", "yaw": "signed"})).is_ok());
+        for bad in ["05:30", "+5:30", "+05:60", "+15:00", "IST", "", "+0\u{e9}:0"] {
+            assert!(ck(json!({"utc_offset": bad})).is_err(), "{bad}");
+        }
+        assert!(ck(json!({"time_label": "Indian Standard Time"})).is_err());
+        let at = |o: &str| ShipCfg { utc_offset: o.into(), ..Default::default() };
+        assert_eq!((at("+05:30").offset_min(), at("-03:30").offset_min()), (Some(330), Some(-210)));
+        assert_eq!((at("+05:30").clock_name(), at("+00:00").clock_name()), ("UTC+05:30".into(), "UTC".into()));
         assert!(ck(json!({"cameras": ["STERN"]})).unwrap_err().contains("STERN"));
         assert!(ck(json!({"max_age_s": 0.0})).is_err());
         assert!(ck(json!({"only": {"heading": "gyro"}})).is_err());

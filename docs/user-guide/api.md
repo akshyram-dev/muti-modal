@@ -109,7 +109,8 @@ until the first verdict. The `frame` event payload is `{"fps", "latest", "health
 
 On a site with [ship data](ship-data.md), `latest.ship` holds the readings that belong to that frame, or null:
 `{"wind": "relative", "utc_ms": 1799044202250, "roll": {"v": 3.8, "age_s": 0.04}, "pitch": null, ...}`. A null reading
-is NO DATA. `age_s` is how long before the frame it arrived.
+is NO DATA. `wind_from` is the wind direction as shown, and `utc_offset_min` and `clock` are the site's clock.
+`latest.osd` holds the header names, zoom, preset and IR mode of a camera with `[camera.overlay]`, or null. `age_s` is how long before the frame it arrived.
 
 ## Calibration health
 

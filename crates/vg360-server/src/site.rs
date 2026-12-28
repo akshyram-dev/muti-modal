@@ -315,6 +315,8 @@ pub struct CameraCfg {
     pub calibration: Option<String>,
     #[serde(default, rename = "zone")]
     pub zones: Vec<ZoneSpec>,
+    /// the names in the video's header bar, and the camera's own status (zoom, preset, IR) at its foot
+    pub overlay: Option<crate::osd::OverlayCfg>,
     /// tamserve-boxes' motion mask (shares of width and height) — kept for its light meter
     #[serde(default)]
     pub motion_mask: Vec<[f32; 4]>,
@@ -621,6 +623,11 @@ pub fn load(path: &Path) -> Result<(SiteCfg, Vec<Camera>, Vec<(String, CameraSit
     vg360_signals::check_all(&cfg.signals)?;
     let names: Vec<String> = cfg.cameras.iter().map(|c| c.name.clone()).collect();
     vg360_nmea::check(&cfg.nmea, cfg.ship.as_ref(), &names)?;
+    for c in &cfg.cameras {
+        if let Some(o) = &c.overlay {
+            o.check(onvif_device_url(c).is_some()).map_err(|e| format!("camera {:?} overlay: {e}", c.name))?;
+        }
+    }
     cfg.obstruct.check()?;
     for (zone, sg) in &cfg.zone_signals {
         cfg.known_signal(sg).map_err(|e| format!("[zone_signals] {zone}: {e}"))?;

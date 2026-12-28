@@ -288,7 +288,7 @@ pub fn live(app: &App, who: &Identity) -> String {
             b,
             r#"<figure class="card frame live" data-cam="{id}"><div class="stage">
 <img class="lv" alt="{id}" src="/api/live/{id}/frame.jpg" style="aspect-ratio: {w} / {h}">
-<svg class="ov" viewBox="0 0 {w} {h}" preserveAspectRatio="none"></svg><span class="pill livebadge">LIVE</span><div class="ship" hidden></div></div>
+<svg class="ov" viewBox="0 0 {w} {h}" preserveAspectRatio="none"></svg><span class="pill livebadge">LIVE</span><div class="ship" hidden></div><button type="button" class="fs" title="full screen">⛶</button></div>
 <figcaption class="caption"><strong>{id}</strong> {src} · <span class="stat">starting…</span>
 {reref}{hblock}</figcaption></figure>"#,
             hblock = hmap
