@@ -512,7 +512,7 @@ fn player_html(id: &str, frames: &[Value]) -> String {
 // ------------------------------------------------------------------ a minimal zip (stored entries)
 
 #[derive(Default)]
-struct ZipWriter {
+pub(crate) struct ZipWriter {
     out: Vec<u8>,
     central: Vec<u8>,
     count: u16,
@@ -521,7 +521,7 @@ struct ZipWriter {
 impl ZipWriter {
     /// Add an entry, stored (JPEGs do not compress further). Fixed timestamp: the pack's bytes depend only on
     /// its content.
-    fn add(&mut self, name: &str, data: &[u8]) {
+    pub(crate) fn add(&mut self, name: &str, data: &[u8]) {
         let crc = crc32fast::hash(data);
         let offset = self.out.len() as u32;
         let (n, len) = (name.len() as u16, data.len() as u32);
@@ -551,7 +551,7 @@ impl ZipWriter {
         self.count += 1;
     }
 
-    fn finish(mut self) -> Vec<u8> {
+    pub(crate) fn finish(mut self) -> Vec<u8> {
         let cd_offset = self.out.len() as u32;
         let cd_len = self.central.len() as u32;
         self.out.extend(&self.central);

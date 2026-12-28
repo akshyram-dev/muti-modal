@@ -11,6 +11,7 @@ This guide covers the VisionGuard360 operator console (`vg360-server`) and who d
 | [Site signals and equipment gating](site-signals.md) | administrators, engineers | reading equipment state over Modbus RTU/TCP or MQTT, fail-safe staleness, arming zones only while their equipment runs |
 | [Ship data over the video](ship-data.md) | administrators, operators | on a vessel: time, motion, wind, heading, speed and weather from NMEA 0183 sensors, shown on every frame; NO DATA |
 | [Room radar](radar.md) | site engineers | merging two mmWave radars in one room into one list of people with `vg360-radar`: mounting, walk-around calibration, reading the output (stand-alone, simulated tests only so far) |
+| [Stations, recordings and offline operation](recordings-stations.md) | administrators, operators | Bridge and LSO screens; recorded video with its ship data, playback and export; no internet |
 | [Evidence clips](evidence-clips.md) | HSE officers, operators, administrators | the sealed clip behind every alert, verifying it, exporting it with heads blurred, retention |
 | [Camera calibration](calibration.md) | site engineers | calibrating cameras from snapshots, AprilTags and the GA drawing with `vg360-calib`, confirming calibrations, the calibration guard |
 | [Floor distances and the floor twin](floor-distances.md) | HSE officers, site engineers | the Distances and Floor twin pages: floor distance of people and forklifts, between them, two-click measuring; calibrating one camera from floor tags |

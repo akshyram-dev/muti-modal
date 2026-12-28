@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Recording with ship data</title>
+<style>
+body { margin: 0; background: #0d1114; color: #e8eef2; font: 15px/1.5 system-ui, sans-serif; }
+main { max-width: 1280px; margin: auto; padding: 14px; }
+.stage { position: relative; aspect-ratio: 16 / 9; background: #000; overflow: hidden; }
+.stage > video { width: 100%; height: 100%; object-fit: contain; display: block; }
+.row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 12px 0; }
+button, select { font: inherit; min-height: 38px; padding: 4px 12px; }
+/*CSS*/
+</style></head><body><main>
+<div class="stage ships" id="stage"><video id="v" controls></video><div class="ship" hidden></div></div>
+<div class="row"><select id="n" aria-label="Part"></select><label><input type="checkbox" id="on" checked> ship data over the video</label><span id="t"></span></div>
+<p>Each frame shows the readings that had arrived when it was recorded. NO DATA means there was no fresh reading. All readings are in ship-data.csv; manifest.json has the SHA-256 of every file.</p>
+</main>
+<script>
+/*CARDS*/
+{
+const D = /*DATA*/null, $ = (i) => document.getElementById(i), v = $("v"), clock = (ms) => new Date(ms).toISOString().replace("T", " ").slice(0, 19) + " UTC";
+let p = D.pieces[0], last = 0;
+$("n").replaceChildren(...D.pieces.map((x, i) => new Option(`Part ${i + 1}: ${clock(x.start)}`, i)));
+const open = (i, play) => { p = D.pieces[i]; $("n").value = i; v.src = p.file; if (play) v.play(); };
+const draw = (m) => {
+  last = m;
+  const w = p.views.length ? p.views[Math.min(p.views.length - 1, Math.floor(m * 1000 / p.step + 1e-3))] : null;
+  ShipCards.render($("stage"), w, { ...D.header, badge: p.approximate ? "RECORDED, TIME APPROXIMATE" : "RECORDED" }, $("on").checked);
+  $("t").textContent = clock(p.start + m * 1000);
+  $("stage").dataset.t = Math.round(p.start + m * 1000);
+};
+if (v.requestVideoFrameCallback) { const f = (_, m) => { draw(m.mediaTime); v.requestVideoFrameCallback(f); }; v.requestVideoFrameCallback(f); }
+else v.addEventListener("timeupdate", () => draw(v.currentTime));
+$("on").addEventListener("change", () => draw(last));
+$("n").addEventListener("change", () => open(+$("n").value, !v.paused));
+v.addEventListener("ended", () => { const i = D.pieces.indexOf(p) + 1; if (i < D.pieces.length) open(i, true); });
+open(0, false);
+}
+</script></body></html>

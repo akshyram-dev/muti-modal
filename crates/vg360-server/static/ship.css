@@ -1,0 +1,63 @@
+/* ship data over the video (NMEA 0183): cards on the picture; --u is a hundredth of its width, so they scale with it */
+/* a camera with ship data takes the whole row, so its cards can be read */
+.livegrid figure:has(.stage.osd) { grid-column: 1 / -1; }
+.livegrid .stage, .stage.ships { container-type: size; }
+.ship h4 .s { display: none; }
+.livegrid .stage:fullscreen { aspect-ratio: auto; border-radius: 0; }
+.ship { --u: min(1cqw, 1.72cqh); position: absolute; inset: 0; color: #fff; font: 500 calc(1.42 * var(--u))/1.2 "Roboto", "Inter", system-ui, sans-serif; font-variant-numeric: tabular-nums; pointer-events: none; }
+.ship [hidden], .ship[hidden] { display: none !important; }
+.ship .top { position: absolute; inset: 0 0 auto; height: calc(3.7 * var(--u)); display: flex; align-items: center; gap: calc(.9 * var(--u)); padding: 0 calc(1.6 * var(--u)); background: rgba(15, 20, 24, .93); white-space: nowrap; }
+.ship .top .mk { font-weight: 700; }
+.ship .top .mk:empty { display: none; }
+.ship .top .mk + .md:not(:empty) { font-weight: 600; }
+.ship .top .mk:not(:empty) + .md:not(:empty) { border-left: 1px solid #7d868c; padding-left: calc(.9 * var(--u)); }
+.ship .top .lb { margin-left: auto; font-size: .92em; overflow: hidden; text-overflow: ellipsis; }
+.ship .col { position: absolute; top: calc(4.7 * var(--u)); display: grid; gap: calc(.7 * var(--u)); }
+.ship .col.l { left: calc(1.5 * var(--u)); width: calc(20.2 * var(--u)); }
+.ship .col.r { right: calc(1.5 * var(--u)); width: calc(25.8 * var(--u)); }
+.ship .sc { position: relative; background: rgba(16, 22, 26, .84); border-radius: calc(1 * var(--u)); padding: calc(.8 * var(--u)) calc(.9 * var(--u)) calc(.85 * var(--u)) calc(6 * var(--u)); }
+.ship h4 { display: flex; align-items: center; gap: calc(.9 * var(--u)); margin: 0 0 calc(.55 * var(--u)) calc(-6.1 * var(--u)); font: 600 calc(1.36 * var(--u))/1.2 inherit; font-size: calc(1.36 * var(--u)); font-family: inherit; letter-spacing: 0; text-transform: uppercase; color: #ffd21f; white-space: nowrap; }
+.ship h4 i { flex: none; width: calc(2.2 * var(--u)); height: calc(2.2 * var(--u)); border-radius: 50%; background: #ffd21f; color: #14181b; font-style: normal; font-weight: 700; display: grid; place-items: center; }
+.ship p { position: relative; margin: 0; line-height: 1.55; display: flex; white-space: nowrap; }
+.ship p b { font-weight: 500; }
+.ship .k { flex: none; display: flex; justify-content: space-between; width: calc(6.3 * var(--u)); text-transform: uppercase; }
+.ship .k::after { content: ":"; margin-right: calc(.9 * var(--u)); }
+.ship .col.r .k { width: calc(11.6 * var(--u)); }
+.ship .ic { position: absolute; left: calc(-4.9 * var(--u)); top: calc(.1 * var(--u)); width: calc(4.1 * var(--u)); height: calc(4.1 * var(--u)); fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.ship [data-card=A] .ic { left: calc(-3.9 * var(--u)); top: 0; width: calc(2.2 * var(--u)); height: calc(2.2 * var(--u)); stroke-width: 3; }
+.ship [data-card=A] p:nth-of-type(3) { margin-top: calc(.4 * var(--u)); padding-top: calc(.4 * var(--u)); }
+.ship [data-card=A] p:nth-of-type(3) .ic { top: calc(.4 * var(--u)); }
+.ship [data-card=A] p:nth-of-type(3)::before { content: ""; position: absolute; top: 0; left: calc(-5 * var(--u)); right: 0; border-top: 1px solid #6d767c; }
+.ship .col.l [data-card=D] .k { width: calc(8.2 * var(--u)); }
+.ship .col.l [data-card=D] { padding-left: calc(4.8 * var(--u)); }
+.ship .col.l [data-card=D] h4 { margin-left: calc(-4.9 * var(--u)); }
+.ship .col.l [data-card=D] .ic { width: calc(3.6 * var(--u)); left: calc(-4.1 * var(--u)); }
+.ship .foot { position: absolute; inset: auto calc(1.5 * var(--u)) calc(.8 * var(--u)); display: flex; justify-content: space-between; text-transform: uppercase; font-size: .85em; }
+.ship .foot > span { background: rgba(16, 22, 26, .88); border-radius: calc(.4 * var(--u)); padding: calc(.45 * var(--u)) calc(.85 * var(--u)); }
+.ship .foot b { font-weight: 500; }
+.ship .foot em { display: inline-block; height: 1em; margin: 0 calc(1.4 * var(--u)); border-left: 1px solid #aab2b7; vertical-align: -.12em; }
+.ship .nd { color: #ffb52e; }
+.ship.old::before { content: "NO NEW FRAME: readings are from the picture shown"; position: absolute; z-index: 1; left: 50%; top: calc(5 * var(--u)); transform: translateX(-50%); padding: .4em .9em; border-radius: .3em; background: #b45309; font-weight: 600; white-space: nowrap; }
+/* the header bar has its own LIVE */
+.stage.named .livebadge { display: none; }
+.ship .top .on { position: absolute; left: 50%; transform: translateX(-50%); background: #dc2626; border-radius: 99px; padding: .2em .8em; font-size: .75em; font-weight: 700; }
+.ship .top .on.rec { background: #4b5563; }
+.ship.old .top .on { display: none; }
+.stage .fs { position: absolute; right: 8px; bottom: 50px; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 6px; background: rgba(16, 22, 26, .7); color: #fff; font-size: 18px; opacity: 0; transition: opacity .15s; }
+.stage:hover .fs, .stage .fs:focus-visible { opacity: 1; }
+@media (hover: none) { .stage .fs { opacity: .8; } }
+/* a small tile (phone, many cameras): the same readings as a strip along the foot */
+@container (max-width: 719px) {
+  .ship { font: 600 12px/1.3 system-ui, sans-serif; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); inset: auto 0 0; background: rgba(8, 12, 18, .8); }
+  .ship .top, .ship .foot, .ship .ic, .ship h4 i, .ship .k, .ship [data-v=lat], .ship [data-v=lon], .ship [data-card=A] p:nth-of-type(3)::before { display: none; }
+  .ship h4 .f { display: none; }
+  .ship h4 .s { display: inline; }
+  .ship .col { display: contents; }
+  .stage .fs { top: 8px; bottom: auto; }
+  .ship .sc, .ship .col.l [data-card=D] { background: none; border-radius: 0; padding: 4px 6px; overflow: hidden; }
+  .ship h4, .ship .col.l [data-card=D] h4 { margin: 0; font-size: 10px; font-weight: 500; text-transform: none; color: #ffd21f; }
+  .ship p, .ship [data-card=A] p:nth-of-type(3) { line-height: 1.3; margin: 0; padding: 0; }
+  .ship.old::before { position: static; transform: none; grid-column: 1 / -1; border-radius: 0; white-space: normal; }
+  .stage.named .livebadge { display: inline; }
+}
+@container (max-width: 519px) { .ship { grid-template-columns: repeat(3, minmax(0, 1fr)); } }

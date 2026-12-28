@@ -1,11 +1,12 @@
 //! The timestamped readings, and what a frame shows.
 use crate::config::{LinkSpec, ShipCfg, WindDir, WindRef, YawStyle};
+use crate::journal::{Entry, Journal};
 use crate::nmea::{decode, Key, Line};
 use crate::time::civil;
 use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The reading a frame shows: the newest that had arrived by `at`, unless it is older than `max_age`.
 /// `times` newest first. `proofs/ShipData.lean` proves this choice; `matches_the_lean_model` ties the two.
@@ -128,6 +129,38 @@ pub struct LinkView {
     pub last_rejected: Option<String>,
 }
 
+/// What a frame of the moment `at` (microseconds, on the clock of `hist`; None before anything could have arrived)
+/// shows. Live and playback both come here, so a recorded frame shows what it showed live.
+pub(crate) fn view_at(cfg: &ShipCfg, hist: &BTreeMap<Key, VecDeque<(u64, f64)>>, at: Option<u64>) -> View {
+    let find = |k: Key| {
+        let (q, at) = (hist.get(&k)?, at?);
+        let max = us(Duration::from_secs_f64(cfg.max_age(k)));
+        let (t, v) = q[pick(q.iter().map(|s| s.0), at, max)?];
+        Some(Shown { v, age_s: ((at - t) as f64 / 1000.0).round() / 1000.0 })
+    };
+    let hidden = match cfg.wind {
+        WindRef::Relative => [Key::TrueWindSpeed, Key::TrueWindDir],
+        WindRef::True => [Key::RelWindSpeed, Key::RelWindAngle],
+    };
+    let wind_from = match (cfg.wind, cfg.wind_dir) {
+        (WindRef::True, _) => find(Key::TrueWindDir),
+        (WindRef::Relative, WindDir::Bow) => find(Key::RelWindAngle),
+        (WindRef::Relative, WindDir::Compass) => find(Key::RelWindAngle)
+            .zip(find(Key::Heading))
+            .map(|(w, h)| Shown { v: ((w.v + h.v) % 360.0 * 10.0).round() / 10.0, age_s: w.age_s.max(h.age_s) }),
+    };
+    View {
+        wind: cfg.wind,
+        wind_dir: cfg.wind_dir,
+        yaw_style: cfg.yaw,
+        utc_offset_min: cfg.offset_min().unwrap_or(0),
+        clock: cfg.clock_name(),
+        wind_from,
+        utc_ms: find(Key::Utc).map(|s| (s.v + s.age_s * 1000.0).round() as i64),
+        values: Key::ALL.into_iter().filter(|k| *k != Key::Utc && !hidden.contains(k)).map(|k| (k, find(k))).collect(),
+    }
+}
+
 #[derive(Default)]
 struct State {
     /// newest first: (arrival, microseconds since `epoch`; value)
@@ -140,6 +173,7 @@ pub struct Hub {
     pub cfg: ShipCfg,
     epoch: Instant,
     st: Mutex<State>,
+    journal: std::sync::OnceLock<Journal>,
 }
 
 fn us(d: Duration) -> u64 {
@@ -152,7 +186,19 @@ impl Hub {
         for l in links {
             st.links.insert(l.name.clone(), Link { source: l.describe(), ..Default::default() });
         }
-        Hub { cfg, epoch: Instant::now(), st: Mutex::new(st) }
+        Hub { cfg, epoch: Instant::now(), st: Mutex::new(st), journal: Default::default() }
+    }
+
+    /// Keep every accepted reading in `j` too (recording). Once.
+    pub fn keep_log(&self, j: Journal) {
+        let _ = self.journal.set(j);
+    }
+
+    /// Everything read so far is in the log's files.
+    pub fn flush_log(&self) {
+        if let Some(j) = self.journal.get() {
+            j.flush();
+        }
     }
 
     fn lk(&self) -> std::sync::MutexGuard<'_, State> {
@@ -163,6 +209,11 @@ impl Hub {
     pub fn ingest(&self, link: &str, line: &[u8], at: Instant) {
         let t = us(at.saturating_duration_since(self.epoch));
         let got = decode(line, &self.cfg);
+        if let (Some(j), Ok(Line::Values(id, v))) = (self.journal.get(), &got) {
+            // the arrival on the wall clock, which the video segments are timed by
+            let wall = SystemTime::now().checked_sub(at.elapsed()).and_then(|t| t.duration_since(UNIX_EPOCH).ok());
+            j.write(&Entry { t: wall.map_or(0, |d| d.as_millis() as u64), id: id.clone(), v: v.iter().copied().collect() });
+        }
         let mut st = self.lk();
         let State { hist, links } = &mut *st;
         let l = links.entry(link.to_string()).or_default();
@@ -208,34 +259,7 @@ impl Hub {
             .checked_duration_since(self.epoch)
             .and_then(|d| d.checked_sub(Duration::from_millis(self.cfg.video_delay_ms)))
             .map(us);
-        let st = self.lk();
-        let find = |k: Key| {
-            let (q, at) = (st.hist.get(&k)?, at?);
-            let max = us(Duration::from_secs_f64(self.cfg.max_age(k)));
-            let (t, v) = q[pick(q.iter().map(|s| s.0), at, max)?];
-            Some(Shown { v, age_s: ((at - t) as f64 / 1000.0).round() / 1000.0 })
-        };
-        let hidden = match self.cfg.wind {
-            WindRef::Relative => [Key::TrueWindSpeed, Key::TrueWindDir],
-            WindRef::True => [Key::RelWindSpeed, Key::RelWindAngle],
-        };
-        let wind_from = match (self.cfg.wind, self.cfg.wind_dir) {
-            (WindRef::True, _) => find(Key::TrueWindDir),
-            (WindRef::Relative, WindDir::Bow) => find(Key::RelWindAngle),
-            (WindRef::Relative, WindDir::Compass) => find(Key::RelWindAngle)
-                .zip(find(Key::Heading))
-                .map(|(w, h)| Shown { v: ((w.v + h.v) % 360.0 * 10.0).round() / 10.0, age_s: w.age_s.max(h.age_s) }),
-        };
-        View {
-            wind: self.cfg.wind,
-            wind_dir: self.cfg.wind_dir,
-            yaw_style: self.cfg.yaw,
-            utc_offset_min: self.cfg.offset_min().unwrap_or(0),
-            clock: self.cfg.clock_name(),
-            wind_from,
-            utc_ms: find(Key::Utc).map(|s| (s.v + s.age_s * 1000.0).round() as i64),
-            values: Key::ALL.into_iter().filter(|k| *k != Key::Utc && !hidden.contains(k)).map(|k| (k, find(k))).collect(),
-        }
+        view_at(&self.cfg, &self.lk().hist, at)
     }
 
     /// The view for a frame of `camera`, if that camera shows ship data.
