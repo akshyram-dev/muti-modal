@@ -376,6 +376,10 @@ clips keep them per frame. A reading that is too old shows as **NO DATA**. Which
 `proofs/ShipData.lean`; damaged sentences are rejected with an MCC of 0.9999 in `tests/bench.rs`. No rule uses these
 readings. `nmea-sim` simulates the sensors. See [Ship data](docs/user-guide/ship-data.md).
 
+`[recording]` keeps each camera's own stream with every reading, and plays and exports them in step. `[[station]]`
+gives the Bridge, the LSO or any other post its own full-screen page. Nothing needs the internet. See
+[Stations, recordings and offline operation](docs/user-guide/recordings-stations.md).
+
 ## Blocked exits (OBSTRUCT)
 
 Keep-clear zones (exits, safety showers, extinguishers, muster paths; Rig Twin rule `clear`) are compared every

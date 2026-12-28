@@ -42,6 +42,8 @@ mod live;
 #[cfg(feature = "cameras")]
 mod osd;
 #[cfg(feature = "cameras")]
+mod recordings;
+#[cfg(feature = "cameras")]
 mod site;
 mod snapshot;
 mod tune;
@@ -123,6 +125,10 @@ pub(crate) struct App {
     /// header names and camera status over the video (cameras with `[camera.overlay]`)
     #[cfg(feature = "cameras")]
     pub osd: std::sync::OnceLock<Arc<osd::Osd>>,
+    #[cfg(feature = "cameras")]
+    pub recordings: std::sync::OnceLock<Arc<recordings::Store>>,
+    /// `[[station]]`: (name, title, cameras)
+    pub stations: std::sync::OnceLock<Vec<(String, String, Vec<String>)>>,
 }
 
 impl App {
@@ -183,6 +189,9 @@ impl App {
             ship: std::sync::OnceLock::new(),
             #[cfg(feature = "cameras")]
             osd: std::sync::OnceLock::new(),
+            #[cfg(feature = "cameras")]
+            recordings: std::sync::OnceLock::new(),
+            stations: std::sync::OnceLock::new(),
         })
     }
 }
@@ -1305,6 +1314,20 @@ async fn calib_get(axum::Extension(app): axum::Extension<AppRef>) -> Response {
     }
 }
 
+#[cfg(feature = "cameras")]
+fn recording_routes() -> Router {
+    Router::new()
+        .route("/recordings.js", get(|| async { asset("text/javascript", include_str!("../static/recordings.js")) }))
+        .route("/api/recordings/{camera}", get(recordings::api_list))
+        .route("/api/recordings/{camera}/export", post(recordings::api_export))
+        .route("/api/recordings/{camera}/{id}/video.mp4", get(recordings::api_video))
+        .route("/api/recordings/{camera}/{id}/ship", get(recordings::api_ship))
+}
+#[cfg(not(feature = "cameras"))]
+fn recording_routes() -> Router {
+    Router::new()
+}
+
 fn router(app: AppRef) -> Router {
     use axum::extract::Extension as X;
     Router::new()
@@ -1315,6 +1338,7 @@ fn router(app: AppRef) -> Router {
         .route("/v1/cameras", get(cameras))
         .route("/", page(console::overview))
         .route("/live", page(console::live))
+        .route("/recordings", page(console::recordings))
         .route("/rules", page(console::rules))
         .route("/twin", page(console::twin))
         .route("/distance", page(console::distance))
@@ -1345,7 +1369,7 @@ fn router(app: AppRef) -> Router {
         .route("/api/calibration/runs/{id}/files/{*name}", get(run_file))
         .route("/api/calibration/runs/{id}/propose", post(run_propose))
         .route("/api/calibration/{cam}/{action}", post(calib_action))
-        .route("/app.css", get(|| async { asset("text/css", include_str!("../static/app.css")) }))
+        .route("/app.css", get(|| async { asset("text/css", concat!(include_str!("../static/app.css"), include_str!("../static/ship.css"))) }))
         .route("/live.js", get(|| async { asset("text/javascript", include_str!("../static/live.js")) }))
         .route("/health.js", get(|| async { asset("text/javascript", include_str!("../static/health.js")) }))
         .route("/twin/index.html", get(|| async { asset("text/html; charset=utf-8", include_str!("../static/twin/index.html")) }))
@@ -1369,6 +1393,15 @@ fn router(app: AppRef) -> Router {
         .route("/api/evidence/{id}/snapshot.jpg", get(evidence_jpeg))
         .route("/api/signals", post(signals).get(signals_get))
         .route("/api/ship", get(ship_get))
+        .merge(recording_routes())
+        .route("/ship-cards.js", get(|| async { asset("text/javascript", include_str!("../static/ship-cards.js")) }))
+        .route("/station.js", get(|| async { asset("text/javascript", include_str!("../static/station.js")) }))
+        .route("/station/{name}", get(|X(a): X<AppRef>, axum::extract::Path(n): axum::extract::Path<String>| async move {
+            match console::station(&a, &n) {
+                Some(p) => html(p),
+                None => err(StatusCode::NOT_FOUND, "no such station"),
+            }
+        }))
         .route("/api/cameras/{cam}/reference", post(reference))
         .route("/api/twin", get(twin_get).post(twin_post))
         .route("/api/distance/cameras", get(distance::api_cameras))
@@ -1709,6 +1742,21 @@ fn main() {
                     }
                     let _ = app.ship.set(hub);
                 }
+                if let Some(r) = &cfg.recording {
+                    let ship = (!cfg.nmea.is_empty()).then(|| cfg.ship.clone().unwrap_or_default());
+                    let names = cfg.cameras.iter().filter_map(|c| Some((c.name.clone(), c.overlay.clone()?))).collect();
+                    recordings::start(&app, recordings::Store::new(r, ship, names)?)?;
+                }
+                let all: Vec<String> = cfg.cameras.iter().map(|c| c.name.clone()).collect();
+                let _ = app.stations.set(
+                    cfg.stations
+                        .iter()
+                        .map(|s| {
+                            let cams = if s.cameras.is_empty() { all.clone() } else { s.cameras.clone() };
+                            (s.name.clone(), s.title.clone().unwrap_or_else(|| s.name.clone()), cams)
+                        })
+                        .collect(),
+                );
                 hse::install(&app, pack);
                 clips::start_sweeper(app.clone());
                 let _ = app.capture_ctx.set(capture_ctx);

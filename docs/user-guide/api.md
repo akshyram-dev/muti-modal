@@ -20,6 +20,9 @@ Every request needs a credential:
 | `/api/health` | GET | viewer and above (session): each camera's calibration-health verdict |
 | `/api/signals`, `/api/cameras/<camera>/reference` | POST | operator and above (session) |
 | `/api/ship` | GET | viewer and above (session): the ship data now, and each NMEA link's health |
+| `/api/recordings/{camera}?from=&to=` | GET | operator and above: recorded segments (ms since 1970) |
+| `/api/recordings/{camera}/{id}/video.mp4`, `/ship` | GET | operator and above: a segment, and its ship data every 100 ms |
+| `/api/recordings/{camera}/export` | POST | operator and above: `{"from", "to"}`, a zip of video and ship data; logged |
 | `/api/twin` | GET / POST | viewer / engineer (session) |
 | `/api/calibration` | GET | viewer and above (session): per calibrated camera its lifecycle, whether the tamper monitor watches it, the last check, and the run's `ga_skipped` |
 | `/api/calibration/<camera>/propose`, `/api/calibration/<camera>/confirm`, `/api/calibration/<camera>/refit` | POST | engineer (session) |

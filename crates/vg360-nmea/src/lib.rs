@@ -5,6 +5,7 @@
 //! * [`nmea`]: framing, checksum and decoding (ZDA, RMC, GGA, GLL, XDR, HDT, VTG, VBW, MWV, MWD, MDA).
 //! * [`config`]: `[[nmea]]` (where sentences come from) and `[ship]` (what is shown, and how old it may be).
 //! * [`hub`]: the timestamped readings, and [`Hub::view`]: what to show on a frame taken at a given moment.
+//! * [`journal`]: the log beside recorded video, and the readings of any recorded moment.
 //! * [`readers`]: one thread per link (UDP, TCP or a serial line), reconnecting on its own.
 //! * [`sim`]: simulated sensors for demos and tests (`nmea-sim`).
 //!
@@ -14,6 +15,7 @@
 //! sent to a sensor.
 pub mod config;
 pub mod hub;
+pub mod journal;
 pub mod nmea;
 pub mod readers;
 pub mod sim;

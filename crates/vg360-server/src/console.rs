@@ -90,6 +90,7 @@ fn shell(app: &App, who: &Identity, active: &str, body: &str) -> String {
     let nav = [
         ("/", "Overview"),
         ("/live", if live { "Live ●" } else { "Live" }),
+        ("/recordings", "Recordings"),
         ("/rules", "Rules & evidence"),
         ("/twin", "Site twin"),
         ("/plan", "Site plan"),
@@ -319,7 +320,7 @@ pub fn live(app: &App, who: &Identity) -> String {
 <form id="signals" class="sig"><label><input type="checkbox" name="suspended_load"{}{dis}> suspended load (crane)</label>
 <label><input type="checkbox" name="pipe-handling"{}{dis}> pipe handling</label></form></section>
 <section class="card feed"><h3>Live alerts <small>raised by iogp-runtime · snapshot SHA-256</small></h3><ol id="live-alerts"></ol></section>
-</aside></div><script src="/live.js"></script>"#,
+</aside></div><script src="/ship-cards.js"></script><script src="/live.js"></script>"#,
         chk(sig.suspended_load),
         chk(sig.active.iter().any(|a| a == "pipe-handling"))
     );
@@ -1468,4 +1469,108 @@ pub fn incident(app: &App, who: &Identity, id: &str) -> String {
     }
     b.push_str("</ul></section>");
     shell(app, who, "/incidents", &b)
+}
+
+/// The recorded cameras' names, when the site records.
+#[cfg(feature = "cameras")]
+fn recorded(app: &App) -> Vec<String> {
+    let Some(r) = app.recordings.get() else { return vec![] };
+    crate::rd(&app.live.cams).keys().filter(|c| r.records(c)).cloned().collect()
+}
+#[cfg(not(feature = "cameras"))]
+fn recorded(_: &App) -> Vec<String> {
+    vec![]
+}
+
+pub fn recordings(app: &App, who: &Identity) -> String {
+    let cams = recorded(app);
+    if cams.is_empty() {
+        return shell(
+            app,
+            who,
+            "/recordings",
+            r#"<h1>Recordings</h1><section class="card"><p class="note">This site does not record. Add <code>[recording]</code> to site.toml.</p></section>"#,
+        );
+    }
+    let (offset, clock) = app.ship.get().map_or((0, "UTC".into()), |h| (h.cfg.offset_min().unwrap_or(0), h.cfg.clock_name()));
+    let options: String = cams.iter().map(|c| format!("<option>{}</option>", esc(c))).collect();
+    let b = format!(
+        r#"<h1>Recordings</h1><section class="card" id="rec" data-offset="{offset}" data-clock="{clock}">
+<div class="recrow"><label>Camera<select id="rec-cam">{options}</select></label><label>Day ({clock})<input type="date" id="rec-day"></label>
+<form id="rec-go" class="recrow" style="margin:0"><label>Go to time<input type="time" id="rec-at" step="1" required></label><button>Go</button></form>
+<button type="button" data-skip="-10">Back 10 s</button><button type="button" data-skip="10">Forward 10 s</button>
+<label>Speed<select id="rec-speed"><option value="0.5">0.5x</option><option value="1" selected>1x</option><option value="2">2x</option><option value="4">4x</option></select></label>
+<strong id="rec-time"></strong></div>
+<div class="stage ships" id="rec-stage"><video id="rec-video" controls playsinline></video><div class="ship" hidden></div></div>
+<div class="recbar" id="rec-bar" title="the day: click to go there"><b id="rec-now"></b></div>
+<div class="rechours"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span></div>
+<p class="note" id="rec-note" role="status"></p>
+<h3>Export with ship data</h3>
+<form id="rec-export" class="recrow"><label>From<input type="time" id="rec-from" step="1" required></label><button type="button" data-mark="rec-from">Set to this frame</button>
+<label>To<input type="time" id="rec-to" step="1" required></label><button type="button" data-mark="rec-to">Set to this frame</button><button id="rec-save">Export</button><span id="rec-saved" role="status"></span></form>
+<p class="note">The export holds the whole recorded segments that touch this time, as MP4, with every reading. People in it are <b>not</b> blurred. Each export is logged with your name.</p>
+</section><script src="/ship-cards.js"></script><script src="/recordings.js"></script>"#,
+        clock = esc(&clock),
+    );
+    shell(app, who, "/recordings", &b)
+}
+
+/// A viewing station's page: the picture is the whole page.
+pub fn station(app: &App, name: &str) -> Option<String> {
+    let (n, title, cams) = app.stations.get()?.iter().find(|s| s.0 == name)?;
+    let tabs: String = cams.iter().map(|c| format!(r#"<button type="button" data-cam="{0}">{0}</button>"#, esc(c))).collect();
+    Some(format!(
+        r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title><link rel="stylesheet" href="/app.css"></head><body class="stn">
+<div class="stage ships" id="station" data-name="{name}"><img alt="" /><div class="ship" hidden></div><div class="lost" role="alert" hidden></div>
+<span class="who">{title}</span><div class="tabs"{hide}>{tabs}</div><button type="button" class="fs" title="full screen">⛶</button></div>
+<script src="/ship-cards.js"></script><script src="/station.js"></script></body></html>"#,
+        title = esc(title),
+        name = esc(n),
+        hide = if cams.len() > 1 { "" } else { " hidden" },
+    ))
+}
+
+#[cfg(test)]
+mod offline {
+    /// A ship has no internet: no page may load a script, style, font or picture from another host.
+    #[test]
+    fn no_page_loads_from_the_internet() {
+        fn walk(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for f in std::fs::read_dir(d).unwrap().flatten() {
+                if f.path().is_dir() {
+                    walk(&f.path(), out);
+                } else if f.path().extension().is_some_and(|e| ["html", "js", "css", "svg"].iter().any(|x| e == *x)) {
+                    out.push(f.path());
+                }
+            }
+        }
+        let mut files = vec![];
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        walk(&root.join("static"), &mut files);
+        files.push(root.join("src/console.rs"));
+        assert!(files.len() > 8);
+        for f in files {
+            let text = std::fs::read_to_string(&f).unwrap().replace(['"', '\'', '`', ' '], "");
+            for load in [
+                "src=",
+                "@import",
+                "url(",
+                "fetch(",
+                "import(",
+                "from",
+                "EventSource(",
+                "WebSocket(",
+                "<linkhref=",
+                "stylesheethref=",
+                "preconnecthref=",
+            ] {
+                for scheme in ["http:/", "https:/", "//", "ws:/", "wss:/"] {
+                    let bad = format!("{load}{scheme}/").replace("///", "//");
+                    let hit = text.match_indices(&bad).next().map(|(i, _)| text[i..].chars().take(80).collect::<String>());
+                    assert!(hit.is_none(), "{}: {}", f.display(), hit.unwrap_or_default());
+                }
+            }
+        }
+    }
 }

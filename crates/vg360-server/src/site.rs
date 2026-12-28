@@ -322,6 +322,19 @@ pub struct CameraCfg {
     pub motion_mask: Vec<[f32; 4]>,
 }
 
+/// `[[station]]`: a screen such as the Bridge or the Landing Safety Officer's.
+#[derive(Clone, Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct StationCfg {
+    /// in the address: letters, digits and '-'
+    pub name: String,
+    /// on the screen (default: the name)
+    pub title: Option<String>,
+    /// the cameras it can show, the first one at start (empty: all)
+    #[serde(default)]
+    pub cameras: Vec<String>,
+}
+
 #[derive(Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct SiteCfg {
@@ -373,6 +386,11 @@ pub struct SiteCfg {
     pub nmea: Vec<vg360_nmea::LinkSpec>,
     /// ship data over the video (default, when there is an `[[nmea]]` link: on every camera)
     pub ship: Option<vg360_nmea::ShipCfg>,
+    /// continuous recording with its ship data (default: none)
+    pub recording: Option<crate::recordings::RecordingSection>,
+    /// viewing stations, each with its own full-window page: `/station/<name>`
+    #[serde(default, rename = "station")]
+    pub stations: Vec<StationCfg>,
     /// keep-clear zones (plan B2): thresholds of the OBSTRUCT watch
     #[serde(default)]
     pub obstruct: vg360_engine::obstruct::ObstructCfg,
@@ -623,6 +641,19 @@ pub fn load(path: &Path) -> Result<(SiteCfg, Vec<Camera>, Vec<(String, CameraSit
     vg360_signals::check_all(&cfg.signals)?;
     let names: Vec<String> = cfg.cameras.iter().map(|c| c.name.clone()).collect();
     vg360_nmea::check(&cfg.nmea, cfg.ship.as_ref(), &names)?;
+    if let Some(r) = &mut cfg.recording {
+        r.dir = rel(&r.dir);
+        r.check(&names)?;
+    }
+    let mut seen = HashSet::new();
+    for s in &cfg.stations {
+        if s.name.is_empty() || !s.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') || !seen.insert(&s.name) {
+            return Err(format!("[[station]] {:?}: a name of its own, of letters, digits and '-'", s.name));
+        }
+        if let Some(c) = s.cameras.iter().find(|c| !names.contains(c)) {
+            return Err(format!("[[station]] {:?}: {c:?} is not a camera of this site", s.name));
+        }
+    }
     for c in &cfg.cameras {
         if let Some(o) = &c.overlay {
             o.check(onvif_device_url(c).is_some()).map_err(|e| format!("camera {:?} overlay: {e}", c.name))?;
@@ -708,7 +739,7 @@ pub fn load(path: &Path) -> Result<(SiteCfg, Vec<Camera>, Vec<(String, CameraSit
             password,
             look_every: None,
             weight: 1.0,
-            record: false,
+            record: cfg.recording.as_ref().is_some_and(|r| r.records(&c.name)),
             live: false,
             encode: false,
             colour: true,
@@ -790,7 +821,11 @@ const STALL_S: f64 = 10.0;
 pub fn run(cfg: &SiteCfg, cams: Vec<Camera>, app: crate::AppRef) -> Result<std::thread::JoinHandle<()>, String> {
     camera::init(cfg.decode.decoder).map_err(|e| e.to_string())?;
     let bell = Arc::new(Bell::default());
-    let opening = Opening::from(&cfg.decode);
+    let mut opening = Opening::from(&cfg.decode);
+    opening.record = cfg
+        .recording
+        .as_ref()
+        .map(|r| camera::RecordTo { dir: r.dir.clone(), segment: Duration::from_secs_f64(r.segment_seconds) });
     let sources: Vec<Source> = cams
         .into_iter()
         .map(|c| {
