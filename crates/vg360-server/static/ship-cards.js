@@ -52,7 +52,7 @@ const ShipCards = (() => {
       wspeed: v(real ? "true_wind_speed" : "rel_wind_speed", (x) => x.toFixed(1) + " kn"),
       wdir: s.wind_from && (real || s.wind_dir === "compass" ? point(s.wind_from.v)
         : s.wind_from.v <= 180 ? p3(s.wind_from.v) + " STBD" : p3(360 - s.wind_from.v) + " PORT"),
-      heading: v("heading", point), speed: v("sog", (x) => x.toFixed(1) + " kn"),
+      heading: v("heading", point), speed: v(s.speed === "water" ? "stw" : "sog", (x) => x.toFixed(1) + " kn"),
       pressure: v("pressure", (x) => x.toFixed(1) + " hPa"), temp: v("air_temp", (x) => x.toFixed(1) + " °C"),
     };
   }
@@ -81,6 +81,7 @@ const ShipCards = (() => {
     });
     if (!s) return;
     box.querySelectorAll('[data-card="D"] h4 span').forEach((e) => put(e, s.wind === "true" ? "True wind" : "Wind on deck"));
+    put(box.querySelector('[data-v="speed"]').previousElementSibling, s.speed === "water" ? "Water speed" : "Speed");
     for (const k of ["roll", "heading"]) {
       const g = box.querySelector(`[data-ic=${k}] [data-turn]`);
       g.setAttribute("transform", `rotate(${s[k] ? s[k].v : 0} 24 ${k === "roll" ? 32 : 24})`);

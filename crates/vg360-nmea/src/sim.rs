@@ -101,6 +101,33 @@ pub fn pashr(tick: u64, utc_ms: i64) -> String {
     ))
 }
 
+/// The same ship behind a serial-to-Ethernet gateway, one sensor to a port: GNSS, fibre-optic gyro (TSS1 and THS),
+/// anemometer, gyrocompass, speed log (VHW), weather station (XDR).
+pub fn ports(tick: u64, utc_ms: i64) -> [Vec<String>; 6] {
+    let v = truth(tick as f64 / 10.0);
+    let hdg = if v.heading >= 359.95 { 0.0 } else { v.heading };
+    let of =
+        |ids: &[&str]| -> Vec<String> { sentences(tick, utc_ms, true).into_iter().filter(|s| ids.contains(&&s[3..6])).collect() };
+    let slow = |s: String| if tick.is_multiple_of(10) { vec![s] } else { vec![] };
+    [
+        of(&["RMC"]),
+        vec![tss1(&v), encode(&format!("HETHS,{hdg:.1},A"))],
+        of(&["MWV"]),
+        of(&["HDT"]),
+        slow(encode(&format!("VDVHW,,T,,M,{:.1},N,{:.1},K", v.sog - 0.5, (v.sog - 0.5) * 1.852))),
+        slow(encode(&format!("WIXDR,P,{:.4},B,BARO,C,{:.1},C,AIRT", v.pressure / 1000.0, v.air_temp))),
+    ]
+}
+
+/// The motion as a TSS1 record, settled.
+pub fn tss1(v: &Truth) -> String {
+    let f = |x: f64| {
+        let n = (x * 100.0).round() as i64;
+        format!("{}{:04}", if n < 0 { '-' } else { ' ' }, n.abs())
+    };
+    format!(":00FFCA {}F{} {}\r\n", f(v.heave), f(v.roll), f(v.pitch))
+}
+
 /// A small deterministic random generator (xorshift64*), for faults and tests.
 pub struct Rng(pub u64);
 

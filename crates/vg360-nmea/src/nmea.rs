@@ -231,8 +231,46 @@ fn pashr(f: &[&str], cfg: &ShipCfg) -> Result<Vec<(Key, f64)>, String> {
     Ok(out)
 }
 
+/// The TSS1 motion record, `:XXAAAASMHHHHQMRRRRSMPPPP`: accelerations in hex, then heave (cm), a status letter, roll
+/// and pitch (0.01 degrees), each with a space or a minus for its sign. Roll is + port up, pitch + bow up, heave + up.
+/// It has no checksum, so every character must be of its kind. The letter is lower case while the sensor settles.
+fn tss1(l: &[u8]) -> Result<Vec<(Key, f64)>, String> {
+    if l.len() != 25 {
+        return Err(format!("TSS1: {} characters, not 25", l.len()));
+    }
+    let hex = l[1..7].iter().all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(b));
+    if !hex || l[7] != b' ' || l[19] != b' ' {
+        return Err("TSS1: accelerations or spacing".into());
+    }
+    let value = |i: usize| -> Result<f64, String> {
+        let sign = match l[i] {
+            b' ' => 1.0,
+            b'-' => -1.0,
+            _ => return Err(format!("TSS1: sign at {i}")),
+        };
+        let d = &l[i + 1..i + 5];
+        if !d.iter().all(u8::is_ascii_digit) {
+            return Err(format!("TSS1: digits at {}", i + 1));
+        }
+        Ok(sign * d.iter().fold(0.0, |v, b| v * 10.0 + f64::from(b - b'0')) / 100.0)
+    };
+    let out = vec![(Key::Heave, value(8)?), (Key::Roll, value(14)?), (Key::Pitch, value(20)?)];
+    match l[13] {
+        b'U' | b'G' | b'H' | b'F' => Ok(out),
+        b'u' | b'g' | b'h' | b'f' => Ok(vec![]),
+        c => Err(format!("TSS1: status {:?}", c as char)),
+    }
+}
+
 /// Decode one line. `Err` is a damaged or implausible sentence: nothing of it is used.
 pub fn decode(line: &[u8], cfg: &ShipCfg) -> Result<Line, String> {
+    let t = line.trim_ascii();
+    if t.starts_with(b":") {
+        if !cfg.tss1 {
+            return Err("a TSS1 record: set tss1 = true under [ship] to read it".into());
+        }
+        return finish("TSS1", tss1(t)?, cfg);
+    }
     let (start, b) = body(line)?;
     // AIS and other encapsulated sentences share the wire
     if start == b'!' {
@@ -271,6 +309,8 @@ pub fn decode(line: &[u8], cfg: &ShipCfg) -> Result<Line, String> {
                 out.push((Key::Heading, v));
             }
         }
+        // A: measured. Estimated, typed in, simulated and invalid headings are not shown
+        "THS" if field(2) == "A" => out.extend(num(&f, 1)?.map(|v| (Key::Heading, v))),
         // mode N: not valid
         "VTG" if field(9) != "N" => {
             if let Some(v) = num(&f, 5)? {
@@ -279,6 +319,16 @@ pub fn decode(line: &[u8], cfg: &ShipCfg) -> Result<Line, String> {
             }
         }
         "VBW" if field(3) == "A" => out.extend(num(&f, 1)?.map(|v| (Key::Stw, v))),
+        // speed through the water in knots, or only in km/h; its heading is another sensor's, passed on
+        "VHW" => {
+            if let Some(v) = num(&f, 5)? {
+                unit(&f, 6, "N")?;
+                out.push((Key::Stw, v));
+            } else if let Some(v) = num(&f, 7)? {
+                unit(&f, 8, "K")?;
+                out.push((Key::Stw, v / 1.852));
+            }
+        }
         "MWV" if field(2) == "R" && field(5) == "A" => {
             if let (Some(a), Some(s)) = (num(&f, 1)?, num(&f, 3)?) {
                 let knots = match field(4) {
@@ -324,6 +374,11 @@ pub fn decode(line: &[u8], cfg: &ShipCfg) -> Result<Line, String> {
         }
         _ => {}
     }
+    finish(id, out, cfg)
+}
+
+/// What the site takes from this sentence, inside the possible range and with its signs.
+fn finish(id: &str, mut out: Vec<(Key, f64)>, cfg: &ShipCfg) -> Result<Line, String> {
     out.retain(|(k, _)| cfg.accepts(*k, id));
     for (k, v) in &mut out {
         let (lo, hi) = k.range();
@@ -406,6 +461,10 @@ mod tests {
         assert_eq!(vals("HEHDT,073.2,T"), [(Key::Heading, 73.2)]);
         assert_eq!(vals("GPVTG,73.5,T,,M,12.4,N,23.0,K,A"), [(Key::Sog, 12.4)]);
         assert_eq!(vals("VDVBW,-1.5,0.1,A,12.4,0.1,A"), [(Key::Stw, -1.5)]);
+        assert_eq!(vals("HETHS,073.2,A"), [(Key::Heading, 73.2)]);
+        // a log that passes on the gyro's heading: only the speed is its own
+        assert_eq!(vals("VDVHW,73.5,T,73.1,M,12.0,N,22.2,K"), [(Key::Stw, 12.0)]);
+        assert_eq!(vals("VDVHW,,,,,,,18.52,K"), [(Key::Stw, 10.0)]);
         assert_eq!(vals("WIMWV,040.0,R,23.1,N,A"), [(Key::RelWindAngle, 40.0), (Key::RelWindSpeed, 23.1)]);
         assert!((vals("WIMWV,040.0,R,10.0,M,A")[1].1 - 19.438).abs() < 1e-3);
         assert_eq!(vals("WIMWD,128.0,T,,M,21.0,N,10.8,M"), [(Key::TrueWindDir, 128.0), (Key::TrueWindSpeed, 21.0)]);
@@ -444,6 +503,39 @@ mod tests {
     }
 
     #[test]
+    fn tss1_records() {
+        let c = ShipCfg { tss1: true, ..Default::default() };
+        // NovAtel's published example
+        let good = ":00FFCA -0003F-0325  0319";
+        let is = |v: &[(Key, f64)]| Ok(Line::Values("TSS1".into(), v.to_vec()));
+        assert_eq!(
+            decode(format!("{good}\r\n").as_bytes(), &c),
+            is(&[(Key::Heave, -0.03), (Key::Roll, -3.25), (Key::Pitch, 3.19)])
+        );
+        // roll is + port up, as TSS1 defines it; a sensor set the other way is turned with flip
+        let f = ShipCfg { flip: vec![Key::Roll], ..c.clone() };
+        assert!(matches!(decode(good.as_bytes(), &f), Ok(Line::Values(_, v)) if v[1] == (Key::Roll, 3.25)));
+        assert_eq!(decode(b":00FFCA -0003f-0325  0319", &c), Ok(Line::Unused("TSS1".into())));
+        for bad in [
+            ":00FFCA -0003F-0325  031",
+            ":00FFCA -0003F-0325  03190",
+            ":00FFCA -0003X-0325  0319",
+            ":00FFCA +0003F-0325  0319",
+            ":00FFCA -0O03F-0325  0319",
+            ":00FfCA -0003F-0325  0319",
+            ":00FFCA--0003F-0325  0319",
+            ":00FFCA -0003F-9325  0319", // 93 degrees
+            ":00FFCA -4003F-0325  0319", // 40 m
+        ] {
+            assert!(decode(bad.as_bytes(), &c).is_err(), "{bad}");
+        }
+        assert!(decode(good.as_bytes(), &ShipCfg::default()).unwrap_err().contains("tss1 = true"));
+        let only = ShipCfg { only: [(Key::Roll, "TSS1".to_string())].into(), ..c };
+        assert!(matches!(decode(good.as_bytes(), &only), Ok(Line::Values(_, v)) if v.len() == 3));
+        assert_eq!(decode(encode("IIXDR,A,3.8,D,ROLL").as_bytes(), &only), Ok(Line::Unused("IIXDR".into())));
+    }
+
+    #[test]
     fn invalid_flags_and_empty_fields_give_no_value() {
         for s in [
             "GPRMC,063002.00,V,,,,,,,040127,,,N",
@@ -457,6 +549,12 @@ mod tests {
             "IIXDR,A,,D,ROLL",
             "IIXDR,A,3.0,D,RUDDER",
             "GPGGA,1,2,3",
+            "HETHS,,A",
+            "HETHS,73.2,V",
+            "HETHS,73.2,S", // a simulator
+            "HETHS,73.2,E",
+            "HETHS,73.2",
+            "VDVHW,,T,,M,,N,,K",
             "GPGGA,063002.00,,,,,0,0,,,M,,M,,",
             "GPGLL,1856.123,N,07250.456,E,063002.00,V,N",
             "PASHR,1,2,3",
@@ -479,6 +577,8 @@ mod tests {
         for s in [
             "HEHDT,361.0,T",
             "HEHDT,73.2,M",
+            "HETHS,361.0,A",
+            "VDVHW,,T,,M,12.0,K,,",
             "HEHDT,nan,T",
             "HEHDT,inf,T",
             "HEHDT,1e2,T",

@@ -1,5 +1,5 @@
 //! The timestamped readings, and what a frame shows.
-use crate::config::{LinkSpec, ShipCfg, WindDir, WindRef, YawStyle};
+use crate::config::{LinkSpec, ShipCfg, SpeedRef, WindDir, WindRef, YawStyle};
 use crate::journal::{Entry, Journal};
 use crate::nmea::{decode, Key, Line};
 use crate::time::civil;
@@ -30,6 +30,7 @@ pub struct View {
     pub wind: WindRef,
     pub wind_dir: WindDir,
     pub yaw_style: YawStyle,
+    pub speed: SpeedRef,
     /// the clock beside the GPS time: minutes from UTC, and its name
     pub utc_offset_min: i32,
     pub clock: String,
@@ -78,6 +79,10 @@ impl View {
                 .get(Key::Yaw)
                 .map_or("NO DATA".into(), |v| format!("{:05.1}\u{b0}", (v.rem_euclid(360.0) * 10.0).round() / 10.0 % 360.0)),
         };
+        let (speed_key, speed_name) = match self.speed {
+            SpeedRef::Ground => (Key::Sog, "Speed"),
+            SpeedRef::Water => (Key::Stw, "Water speed"),
+        };
         [
             utc,
             position,
@@ -87,7 +92,7 @@ impl View {
             format!("Heave {}", num(Key::Heave, 2, true, " m")),
             format!("{what} {} from {dir}", num(speed, 1, false, " kn")),
             format!("Heading {}", self.get(Key::Heading).map_or("NO DATA".into(), |v| d3(v, " true"))),
-            format!("Speed {}", num(Key::Sog, 1, false, " kn")),
+            format!("{speed_name} {}", num(speed_key, 1, false, " kn")),
             format!("Pressure {}", num(Key::Pressure, 1, false, " hPa")),
             format!("Air {}", num(Key::AirTemp, 1, false, " \u{b0}C")),
         ]
@@ -104,6 +109,7 @@ fn dm(v: f64, width: usize, plus: char, minus: char) -> String {
 
 #[derive(Clone, Debug, Default)]
 struct Link {
+    take: Vec<Key>,
     source: String,
     received: u64,
     rejected: u64,
@@ -153,6 +159,7 @@ pub(crate) fn view_at(cfg: &ShipCfg, hist: &BTreeMap<Key, VecDeque<(u64, f64)>>,
         wind: cfg.wind,
         wind_dir: cfg.wind_dir,
         yaw_style: cfg.yaw,
+        speed: cfg.speed,
         utc_offset_min: cfg.offset_min().unwrap_or(0),
         clock: cfg.clock_name(),
         wind_from,
@@ -184,7 +191,7 @@ impl Hub {
     pub fn new(cfg: ShipCfg, links: &[LinkSpec]) -> Hub {
         let mut st = State::default();
         for l in links {
-            st.links.insert(l.name.clone(), Link { source: l.describe(), ..Default::default() });
+            st.links.insert(l.name.clone(), Link { source: l.describe(), take: l.take.clone(), ..Default::default() });
         }
         Hub { cfg, epoch: Instant::now(), st: Mutex::new(st), journal: Default::default() }
     }
@@ -205,10 +212,31 @@ impl Hub {
         self.st.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// The values this link is there for (`take`).
+    fn taken(&self, link: &str, got: Line) -> Line {
+        let Line::Values(id, mut v) = got else { return got };
+        let take = self.lk().links.get(link).map(|l| l.take.clone()).unwrap_or_default();
+        if take.is_empty() {
+            return Line::Values(id, v);
+        }
+        let has = |v: &[(Key, f64)], k: Key| v.iter().find(|x| x.0 == k).map(|x| x.1);
+        if take.contains(&Key::Yaw) && !take.contains(&Key::Heading) && self.cfg.yaw == YawStyle::Compass {
+            if let (Some(h), None) = (has(&v, Key::Heading), has(&v, Key::Yaw)) {
+                v.push((Key::Yaw, h));
+            }
+        }
+        v.retain(|(k, _)| take.contains(k));
+        if v.is_empty() {
+            Line::Unused(id)
+        } else {
+            Line::Values(id, v)
+        }
+    }
+
     /// Take one line that arrived at `at` on `link`: check it, stamp its values, keep them.
     pub fn ingest(&self, link: &str, line: &[u8], at: Instant) {
         let t = us(at.saturating_duration_since(self.epoch));
-        let got = decode(line, &self.cfg);
+        let got = decode(line, &self.cfg).map(|g| self.taken(link, g));
         if let (Some(j), Ok(Line::Values(id, v))) = (self.journal.get(), &got) {
             // the arrival on the wall clock, which the video segments are timed by
             let wall = SystemTime::now().checked_sub(at.elapsed()).and_then(|t| t.duration_since(UNIX_EPOCH).ok());

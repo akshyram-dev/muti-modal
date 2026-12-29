@@ -34,6 +34,10 @@ pub struct LinkSpec {
     /// UDP: accept datagrams only from these senders (empty: any)
     #[serde(default)]
     pub allow: Vec<IpAddr>,
+    /// take only these values from this link (empty: all it sends). With `yaw` and not `heading`, the link's heading
+    /// is its yaw: a fibre-optic gyro beside the ship's own gyrocompass.
+    #[serde(default)]
+    pub take: Vec<Key>,
     /// TCP: the server that sends the sentences, `host:port`
     #[serde(default)]
     pub host: Option<String>,
@@ -124,6 +128,17 @@ pub enum YawStyle {
     Signed,
 }
 
+/// Which speed the overlay shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SpeedRef {
+    /// over the ground, from the GNSS receiver (RMC, VTG)
+    #[default]
+    Ground,
+    /// through the water, from the speed log (VBW, VHW)
+    Water,
+}
+
 /// `[ship]`: what is shown over the video.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -133,6 +148,10 @@ pub struct ShipCfg {
     pub wind: WindRef,
     pub wind_dir: WindDir,
     pub yaw: YawStyle,
+    pub speed: SpeedRef,
+    /// read TSS1 motion records. Off by default: they carry no checksum, so a damaged digit cannot be told from a
+    /// good one
+    pub tss1: bool,
     /// the clock on the video: hours from UTC (`+05:30`), and the name beside it (`IST`)
     pub utc_offset: String,
     pub time_label: Option<String>,
@@ -158,6 +177,8 @@ impl Default for ShipCfg {
             wind: WindRef::Relative,
             wind_dir: WindDir::Compass,
             yaw: YawStyle::Compass,
+            speed: SpeedRef::Ground,
+            tss1: false,
             utc_offset: "+00:00".into(),
             time_label: None,
             max_age_s: 3.0,
@@ -213,8 +234,8 @@ impl ShipCfg {
             return Err(format!("[ship] video_delay_ms = {}: at most 10000", self.video_delay_ms));
         }
         for (k, s) in &self.only {
-            if !matches!(s.len(), 3 | 5) || !s.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()) {
-                return Err(format!("[ship.only] {k:?} = {s:?}: a sentence such as \"HEHDT\" or \"HDT\""));
+            if s != "TSS1" && !matches!(s.len(), 3 | 5) || !s.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()) {
+                return Err(format!("[ship.only] {k:?} = {s:?}: a sentence such as \"HEHDT\", \"HDT\" or \"TSS1\""));
             }
         }
         if let Some((n, k)) = self.xdr.iter().find(|(_, k)| !(SIGNED.contains(k) || matches!(k, Key::Pressure | Key::AirTemp))) {
@@ -301,6 +322,8 @@ mod tests {
             assert!(on(bad).is_err(), "{bad}");
         }
         assert!(link(json!({"name": "b", "source": "tcp", "host": "h:1", "interface": "eth1"})).is_err());
+        assert!(link(json!({"name": "fog", "source": "tcp", "host": "h:1", "take": ["roll", "yaw"]})).is_ok());
+        assert!(link(json!({"name": "fog", "source": "tcp", "host": "h:1", "take": ["rol"]})).is_err());
         assert!(link(json!({"name": "b", "source": "udp"})).is_err());
         assert!(link(json!({"name": "b", "source": "udp", "listen": "10110"})).is_err());
         assert!(link(json!({"name": "b", "source": "udp", "listen": "0.0.0.0:1", "multicast": "10.0.0.1"})).is_err());
@@ -332,6 +355,8 @@ mod tests {
         assert_eq!((at("+05:30").offset_min(), at("-03:30").offset_min()), (Some(330), Some(-210)));
         assert_eq!((at("+05:30").clock_name(), at("+00:00").clock_name()), ("UTC+05:30".into(), "UTC".into()));
         assert!(ck(json!({"cameras": ["STERN"]})).unwrap_err().contains("STERN"));
+        assert!(ck(json!({"speed": "water", "tss1": true, "only": {"roll": "TSS1"}})).is_ok());
+        assert!(ck(json!({"speed": "air"})).is_err());
         assert!(ck(json!({"max_age_s": 0.0})).is_err());
         assert!(ck(json!({"only": {"heading": "gyro"}})).is_err());
         assert!(ck(json!({"xdr": {"X": "sog"}})).is_err());

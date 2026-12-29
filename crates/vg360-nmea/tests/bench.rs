@@ -5,7 +5,7 @@ use std::net::{TcpListener, UdpSocket};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use vg360_nmea::nmea::{decode, encode, Line};
-use vg360_nmea::sim::{damage, pashr, sentences, truth, Rng};
+use vg360_nmea::sim::{damage, pashr, ports, sentences, truth, tss1, Rng};
 use vg360_nmea::{readers, Hub, Key, LinkSpec, ShipCfg};
 
 fn hub(link: serde_json::Value) -> (Arc<Hub>, readers::Readers) {
@@ -114,6 +114,93 @@ fn tcp_reconnects() {
     until(Duration::from_secs(1), || heading(&h) == Some(75.0));
     assert_eq!(h.links(Instant::now())[0].error, None);
     r.stop();
+}
+
+/// Six sensors on six gateway ports, two of them sending a heading: each value comes from the port named for it.
+#[test]
+fn a_gateway_with_one_sensor_to_a_port() {
+    let servers: Vec<TcpListener> = (0..6).map(|_| TcpListener::bind("127.0.0.1:0").unwrap()).collect();
+    let mut links: Vec<LinkSpec> = servers
+        .iter()
+        .zip(["gnss", "fog", "wind", "gyro", "log", "weather"])
+        .map(|(s, n)| {
+            serde_json::from_value(serde_json::json!({"name": n, "source": "tcp", "host": s.local_addr().unwrap().to_string()}))
+                .unwrap()
+        })
+        .collect();
+    links[1].take = vec![Key::Roll, Key::Pitch, Key::Heave, Key::Yaw];
+    let cfg = ShipCfg { tss1: true, speed: vg360_nmea::SpeedRef::Water, ..Default::default() };
+    vg360_nmea::check(&links, Some(&cfg), &[]).unwrap();
+    let h = Arc::new(Hub::new(cfg, &links));
+    let r = readers::start(&links, h.clone());
+    let mut conns: Vec<_> = servers.iter().map(|s| s.accept().unwrap().0).collect();
+    let mut send = |skip: usize| {
+        for (i, (c, lines)) in conns.iter_mut().zip(ports(0, 1_799_044_200_000)).enumerate() {
+            // the fibre-optic gyro reads 5 degrees more than the gyrocompass, to tell them apart
+            for s in lines {
+                let s = if s.contains("HETHS") { encode("HETHS,100.0,A") } else { s };
+                if i != skip {
+                    c.write_all(s.as_bytes()).unwrap();
+                }
+            }
+        }
+    };
+    send(9);
+    let t = truth(0.0);
+    let get = |k: Key| h.view(Instant::now()).values[&k].map(|s| s.v);
+    until(Duration::from_secs(1), || {
+        [Key::Lat, Key::Roll, Key::Heading, Key::RelWindSpeed, Key::Stw, Key::Pressure].iter().all(|k| get(*k).is_some())
+    });
+    for (k, want, tol) in [
+        (Key::Roll, t.roll, 0.006),
+        (Key::Pitch, t.pitch, 0.006),
+        (Key::Heave, t.heave, 0.006),
+        (Key::Heading, t.heading, 0.06),
+        (Key::Yaw, 100.0, 0.0),
+        (Key::Stw, t.sog - 0.5, 0.06),
+        (Key::Pressure, t.pressure, 0.06),
+        (Key::AirTemp, t.air_temp, 0.06),
+        (Key::RelWindSpeed, t.rel_wind_speed, 0.06),
+    ] {
+        assert!((get(k).unwrap() - want).abs() <= tol, "{k:?}: {:?}, not {want}", get(k));
+    }
+    assert!(h.links(Instant::now()).iter().all(|l| l.rejected == 0));
+    // the gyrocompass falls silent: its heading goes, and the other gyro does not take its place
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_millis(1300) {
+        send(3);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!((get(Key::Heading), get(Key::Yaw)), (None, Some(100.0)));
+    r.stop();
+}
+
+/// TSS1 has no checksum: how much its fixed shape catches when one character is damaged. Safe is no reading, or the
+/// true one (damage in the unused accelerations).
+#[test]
+fn damaged_tss1_mcc() {
+    let (cfg, mut r) = (ShipCfg { tss1: true, ..Default::default() }, Rng(5));
+    let (mut tp, mut tn, mut fp, mut fneg) = (0f64, 0f64, 0f64, 0f64);
+    for i in 0..100_000u64 {
+        let s = tss1(&truth((i % 5000) as f64 / 10.0));
+        let good = decode(s.as_bytes(), &cfg);
+        assert!(matches!(good, Ok(Line::Values(..))));
+        if i % 2 == 0 {
+            let got = decode(&damage(&s, 1, &mut r), &cfg);
+            if matches!(got, Ok(Line::Values(..))) && got != good {
+                fneg += 1.0;
+            } else {
+                tp += 1.0;
+            }
+        } else if good.is_ok() {
+            tn += 1.0;
+        } else {
+            fp += 1.0;
+        }
+    }
+    let mcc = (tp * tn - fp * fneg) / ((tp + fp) * (tp + fneg) * (tn + fp) * (tn + fneg)).sqrt();
+    println!("TSS1: tp {tp} tn {tn} fp {fp} fn {fneg}: MCC {mcc:.4}");
+    assert!(mcc > 0.95, "MCC {mcc}");
 }
 
 #[cfg(target_os = "linux")]

@@ -25,18 +25,22 @@ VisionGuard360 only **reads** the sensors. The readings are information for peop
 | card | sentences read | shown as |
 |---|---|---|
 | A Date & GPS time | ZDA, RMC; position: RMC, GGA, GLL | date (day-month-year), time on the site's clock, latitude and longitude |
-| B Roll & pitch | XDR (`ROLL`, `PTCH` or `PITCH`), or `$PASHR` | degrees; + is starboard down, bow up |
-| C Yaw & heave | XDR (`YAW`, `HEAV` or `HEAVE`), or `$PASHR` | 0 to 360 degrees, or signed; metres, + is up |
+| B Roll & pitch | XDR (`ROLL`, `PTCH` or `PITCH`), `$PASHR` or TSS1 | degrees; + is starboard down, bow up |
+| C Yaw & heave | XDR (`YAW`, `HEAV` or `HEAVE`), `$PASHR`; heave: TSS1 | 0 to 360 degrees, or signed; metres, + is up |
 | D Wind on deck | MWV with `R`, and HDT for its compass direction | knots; where it comes from, `128° (SE)` |
 | (or True wind) | MWD | knots; where it comes from |
-| E Ship's heading & speed | HDT or `$PASHR`; VTG, RMC | degrees true; knots over ground |
+| E Ship's heading & speed | HDT, THS or `$PASHR`; VTG, RMC | degrees true; knots over ground |
+| (or Water speed) | VBW, VHW | knots through the water |
 | F Pressure & temperature | MDA, or XDR (`BARO`; `AIRT` or `TEMPAIR`) | hPa; °C |
 
 **Wind on deck** is the wind people feel: the real wind and the ship's own movement together. The sensor gives its
 angle from the bow; the card turns that by the ship's heading into a compass direction. Without a fresh heading the
 direction reads NO DATA and the speed stays. Set `wind_dir = "bow"` for the angle from the bow, `086° STBD`.
 
-Speed through the water (VBW) is read too, and is in `GET /api/ship` and the clip manifests, not on the video.
+Set `speed = "water"` to show the speed log's speed through the water. Both speeds are in `GET /api/ship` and the clip
+manifests either way.
+
+A THS heading is read only with status `A` (measured), not when estimated, typed in or simulated.
 Other sentences on the same link are ignored.
 
 **`$PASHR`** is the attitude sentence of many motion sensors (NovAtel, Applanix, Trimble). It is read in this form:
@@ -49,6 +53,16 @@ Other sentences on the same link are ignored.
 - **If the ship also has a gyrocompass, name it in `[ship.only]`** (`heading = "HEHDT"`), or the heading jumps
   between the two.
 - Ashtech's older `$PASHR,ATT`, `AT2` and `POS` sentences are ignored: they use another order.
+
+**TSS1** is a motion record many motion sensors send: `:XXAAAASMHHHHQMRRRRSMPPPP`. Set `tss1 = true` under `[ship]`
+to read it.
+
+- It gives roll, pitch and heave, but no yaw.
+- **It has no checksum.** Every character must be of its kind and every value possible, but a digit changed into
+  another digit still gets through: 1.6 % of records with one damaged character in the bench test (MCC 0.98, against
+  0.9999 for NMEA sentences). If the sensor can send a sentence with a checksum, use that instead.
+- While the sensor settles (a lower case status letter), nothing is read.
+- TSS1 defines roll as + port up, which is the same as + starboard down here. Some sensors differ: use `flip`.
 
 Other makers' own sentences are not read. Set the sensor to send XDR.
 
@@ -136,6 +150,30 @@ device = "/dev/ttyUSB0"
 baud = 4800                       # 38400 for high-speed sensors
 ```
 
+**A serial-to-Ethernet gateway with one sensor to a port** (set each port to TCP server mode) is one `[[nmea]]` per
+port. Where two sensors send the same value, `take` says what each link is for:
+
+```toml
+[[nmea]]
+name = "fog"                      # fibre-optic gyro: TSS1 and THS
+source = "tcp"
+host = "192.168.20.9:4002"
+take = ["roll", "pitch", "heave", "yaw"]
+
+[[nmea]]
+name = "gyro"                     # the ship's gyrocompass: HDT or THS
+source = "tcp"
+host = "192.168.20.9:4004"
+take = ["heading"]
+
+[ship]
+tss1 = true
+speed = "water"
+```
+
+- With `yaw` and not `heading` in `take`, the link's heading is shown as yaw (unless `yaw = "signed"`).
+- If a sensor falls silent, its values read NO DATA. Another sensor's never take their place.
+
 **An IBS over Ethernet (IEC 61162-450)** sends its sentences to one or more multicast groups. Give one `[[nmea]]`
 per group, each with its own port. Binary messages, such as NMEA 2000 over Ethernet, are not read.
 
@@ -160,6 +198,8 @@ cameras = ["BOW", "CRANE-DECK"]   # default: all
 wind = "relative"                 # as felt on deck; or "true"
 wind_dir = "compass"              # or "bow": the angle from the bow
 yaw = "compass"                   # 0 to 360; or "signed"
+speed = "ground"                  # from the GNSS receiver; or "water", from the speed log
+tss1 = false                      # read TSS1 motion records, which have no checksum
 utc_offset = "+05:30"             # the clock on the video (default UTC); it does not follow summer time
 time_label = "IST"                # its name
 max_age_s = 3.0                   # oldest reading shown
@@ -174,7 +214,8 @@ heading = "HEHDT"                 # the gyrocompass, not the GPS compass (GPHDT)
 "ROLL#MRU1" = "roll"
 ```
 
-**If two sensors send the same value, name one in `[ship.only]`.** Otherwise the newest is shown, and the number
+**If two sensors send the same value, name one in `[ship.only]`,** or use `take` on their links when both send the
+same sentence. Otherwise the newest is shown, and the number
 jumps between them.
 
 ## Matching readings to frames
@@ -208,7 +249,13 @@ reading from 99.99 % of sentences with 1 to 4 damaged characters (MCC 0.9999).
 cargo run -p vg360-nmea --bin nmea-sim -- 127.0.0.1:10110 --damage 0.03 --no-wind 20:32
 ```
 
-It damages 3 % of the sentences, and unplugs the wind sensor from 20 to 32 s into every minute. The numbers are made
+To play a serial-to-Ethernet gateway instead, with one sensor on each of six TCP ports (4001 to 4006):
+
+```bash
+cargo run -p vg360-nmea --bin nmea-sim -- --gateway 127.0.0.1:4001
+```
+
+The first command damages 3 % of the sentences, and unplugs the wind sensor from 20 to 32 s into every minute. The numbers are made
 up: never leave it running against a console that people work with.
 
 ## Commissioning checks
